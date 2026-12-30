@@ -56,10 +56,20 @@ prefix, so write it in lowercase and without the prefix.
 | `internal/fetching` | when to poll and what to keep; declares the `Reader` and `Store` it needs |
 | `internal/sources` | a `Reader` for each source kind |
 | `internal/storage` | the `Store` in SQLite, with its migrations |
+| `internal/storage/queries` | Go code that [sqlc](https://sqlc.dev) generates from `internal/storage/queries.sql`; not edited by hand |
 | `internal/integration` | tests of all of them together |
 
 To change the schema, add the next numbered file to `internal/storage/migrations`. Applied files
 must not change.
+
+sqlc reads the migrations as its schema. After changing them or `internal/storage/queries.sql`,
+regenerate the code and commit it:
+
+```sh
+go generate ./internal/storage
+```
+
+The first run downloads and builds sqlc, so it needs the network and takes a few minutes.
 
 When Telegram changes its markup, save the new `t.me/s/<name>` page over a fixture in
 `internal/sources/testdata` and fix the scraper against it.

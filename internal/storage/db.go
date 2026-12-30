@@ -12,6 +12,8 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
+//go:generate go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0 generate -f ../../sqlc.yaml
+
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
