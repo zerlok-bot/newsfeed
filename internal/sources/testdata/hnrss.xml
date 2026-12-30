@@ -1,0 +1,13 @@
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>Hacker News: Front Page</title><link>https://news.ycombinator.com/</link><description>Hacker News RSS</description><generator>hnrss v2.1.1</generator><atom:link href="https://hnrss.org/frontpage" rel="self" type="application/rss+xml"></atom:link><item><title><![CDATA[Why Vec<T> grows by doubling]]></title><description><![CDATA[
+<p>Article URL: <a href="https://www.example.com/vec?utm_source=hn">https://www.example.com/vec?utm_source=hn</a></p>
+<p>Comments URL: <a href="https://news.ycombinator.com/item?id=101">https://news.ycombinator.com/item?id=101</a></p>
+<p>Points: 211</p>
+<p># Comments: 146</p>
+]]></description><pubDate>Wed, 30 Dec 2026 17:52:33 +0000</pubDate><link>https://www.example.com/vec?utm_source=hn</link><dc:creator>alice</dc:creator><comments>https://news.ycombinator.com/item?id=101</comments><guid isPermaLink="false">https://news.ycombinator.com/item?id=101</guid></item>
+<item><title><![CDATA[Ask HN: How do you read the news?]]></title><description><![CDATA[
+<p>I follow too many feeds.<p>What works for you?</p>
+<hr>
+<p>Comments URL: <a href="https://news.ycombinator.com/item?id=102">https://news.ycombinator.com/item?id=102</a></p>
+<p>Points: 3</p>
+<p># Comments: 2</p>
+]]></description><pubDate>Wed, 30 Dec 2026 19:56:03 +0000</pubDate><link>https://news.ycombinator.com/item?id=102</link><dc:creator>bob</dc:creator><comments>https://news.ycombinator.com/item?id=102</comments><guid isPermaLink="false">https://news.ycombinator.com/item?id=102</guid></item></channel></rss>
