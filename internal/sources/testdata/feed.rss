@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Example</title><link>https://example.com</link>
+<item><title>Tea &amp;amp; biscuits</title><link>/news/1</link><guid isPermaLink="false">entry-1</guid><description>&lt;p&gt;First.&lt;/p&gt;&lt;p&gt;Second.&lt;/p&gt;</description><pubDate>Wed, 30 Dec 2026 10:00:00 +0100</pubDate></item>
+<item><title>Without a guid</title><link>https://example.com/news/2</link></item>
+<item><guid>https://example.com/news/3</guid><description>Only a permalink and text</description></item>
+<item><title>Nothing to identify it</title></item>
+</channel></rss>

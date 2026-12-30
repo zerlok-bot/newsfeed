@@ -1,0 +1,4 @@
+/newsfeed
+*.db
+*.db-shm
+*.db-wal
