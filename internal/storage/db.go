@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -42,8 +43,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	conn.SetMaxOpenConns(1)
 
 	if err := migrate(ctx, conn); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("migrate database: %w", err)
+		return nil, errors.Join(fmt.Errorf("migrate database: %w", err), conn.Close())
 	}
 	return &DB{sql: conn}, nil
 }
@@ -91,7 +91,7 @@ func inTx(ctx context.Context, conn *sql.DB, do func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback() // does nothing after a commit
+	defer func() { _ = tx.Rollback() }() // does nothing after a commit
 	if err := do(tx); err != nil {
 		return err
 	}

@@ -12,7 +12,10 @@ CGO_ENABLED=0 go build ./cmd/newsfeed
 go vet ./...
 go test ./...         # everything, offline
 go test -short ./...  # without the tests that use a database file or a local server
+golangci-lint run     # needs golangci-lint v2
 ```
+
+GitHub Actions runs vet, the tests and the linter on pull requests and on pushes to `main`.
 
 ## Run
 

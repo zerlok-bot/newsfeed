@@ -4,6 +4,7 @@ package integration
 
 import (
 	"database/sql"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +51,9 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Last-Modified", lastModified)
 	w.WriteHeader(status)
 	if status == http.StatusOK {
-		w.Write([]byte(page))
+		if _, err := io.WriteString(w, page); err != nil {
+			panic(err)
+		}
 	}
 }
 
@@ -96,12 +99,20 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	reader, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reader.Close() })
+	t.Cleanup(func() {
+		if err := reader.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	w := &world{t: t, site: site, db: db, sql: reader, now: time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)}
 	readers := sources.Readers(&http.Client{Transport: toServer{address.Host}})
@@ -149,7 +160,7 @@ func (w *world) posts() []string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var posts []string
 	for rows.Next() {
 		var post string

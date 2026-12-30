@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net/http"
@@ -33,12 +34,12 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, dbPath string, log *slog.Logger) error {
+func run(ctx context.Context, dbPath string, log *slog.Logger) (err error) {
 	db, err := storage.Open(ctx, dbPath)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { err = errors.Join(err, db.Close()) }()
 
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
 	fetcher := fetching.New(db, readers, log, time.Now)

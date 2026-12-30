@@ -22,7 +22,11 @@ func openTemp(t *testing.T) (*DB, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return db, path
 }
 
@@ -74,7 +78,7 @@ func TestOpenSetsUpTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var got []string
 	for rows.Next() {
 		var name string
@@ -96,13 +100,19 @@ func TestOpenSetsUpTheFile(t *testing.T) {
 func TestReopenKeepsData(t *testing.T) {
 	db, path := openTemp(t)
 	addFeed(t, db, "https://example.com/feed")
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	again, err := Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer again.Close()
+	t.Cleanup(func() {
+		if err := again.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	if n := again.count(t, "source"); n != 1 {
 		t.Errorf("%d sources after reopening", n)
 	}
@@ -113,10 +123,14 @@ func TestOpenRejectsANewerSchema(t *testing.T) {
 	if _, err := db.sql.Exec("PRAGMA user_version = 99"); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if again, err := Open(t.Context(), path); err == nil {
-		again.Close()
 		t.Error("opened a database of a newer version")
+		if err := again.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

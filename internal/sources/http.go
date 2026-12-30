@@ -61,7 +61,7 @@ func get(ctx context.Context, client *http.Client, target string, validators dom
 	if err != nil {
 		return response{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body is only read, so nothing is lost
 
 	switch resp.StatusCode {
 	case http.StatusOK:
