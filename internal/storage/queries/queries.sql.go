@@ -36,15 +36,39 @@ func (q *Queries) AddArticle(ctx context.Context, arg AddArticleParams) error {
 	return err
 }
 
+const addEvent = `-- name: AddEvent :execlastid
+INSERT INTO event (title, title_norm, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)
+`
+
+type AddEventParams struct {
+	Title       string
+	TitleNorm   string
+	FirstSeenAt int64
+	LastSeenAt  int64
+}
+
+func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addEvent,
+		arg.Title,
+		arg.TitleNorm,
+		arg.FirstSeenAt,
+		arg.LastSeenAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
 const addPost = `-- name: AddPost :exec
 INSERT INTO post (source_id, guid, article_id, published_at, image_url, fetched_at)
-VALUES (?, ?, (SELECT id FROM article WHERE url_norm = ?), ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type AddPostParams struct {
 	SourceID    int64
 	Guid        string
-	URLNorm     string
+	ArticleID   int64
 	PublishedAt sql.NullInt64
 	ImageURL    sql.NullString
 	FetchedAt   int64
@@ -54,7 +78,7 @@ func (q *Queries) AddPost(ctx context.Context, arg AddPostParams) error {
 	_, err := q.db.ExecContext(ctx, addPost,
 		arg.SourceID,
 		arg.Guid,
-		arg.URLNorm,
+		arg.ArticleID,
 		arg.PublishedAt,
 		arg.ImageURL,
 		arg.FetchedAt,
@@ -87,6 +111,68 @@ func (q *Queries) AddSource(ctx context.Context, arg AddSourceParams) (int64, er
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+const articleByURL = `-- name: ArticleByURL :one
+SELECT id, event_id, url_norm, url, site, title, summary, first_seen_at FROM article WHERE url_norm = ?
+`
+
+func (q *Queries) ArticleByURL(ctx context.Context, urlNorm string) (Article, error) {
+	row := q.db.QueryRowContext(ctx, articleByURL, urlNorm)
+	var i Article
+	err := row.Scan(
+		&i.ID,
+		&i.EventID,
+		&i.URLNorm,
+		&i.URL,
+		&i.Site,
+		&i.Title,
+		&i.Summary,
+		&i.FirstSeenAt,
+	)
+	return i, err
+}
+
+const articlesOfRecentEvents = `-- name: ArticlesOfRecentEvents :many
+SELECT event.id AS event_id, article.title, article.summary, article.site
+FROM event JOIN article ON article.event_id = event.id
+WHERE event.last_seen_at >= ?1
+ORDER BY event.last_seen_at DESC, article.id DESC
+`
+
+type ArticlesOfRecentEventsRow struct {
+	EventID int64
+	Title   string
+	Summary string
+	Site    string
+}
+
+func (q *Queries) ArticlesOfRecentEvents(ctx context.Context, since int64) ([]ArticlesOfRecentEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, articlesOfRecentEvents, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ArticlesOfRecentEventsRow
+	for rows.Next() {
+		var i ArticlesOfRecentEventsRow
+		if err := rows.Scan(
+			&i.EventID,
+			&i.Title,
+			&i.Summary,
+			&i.Site,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const blockSite = `-- name: BlockSite :exec
@@ -123,6 +209,44 @@ func (q *Queries) BlockedSites(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteArticlesWithoutEvent = `-- name: DeleteArticlesWithoutEvent :exec
+DELETE FROM article
+WHERE event_id IS NULL AND first_seen_at < ?1 AND NOT EXISTS (
+    SELECT 1 FROM post WHERE post.article_id = article.id AND post.fetched_at >= ?1
+)
+`
+
+func (q *Queries) DeleteArticlesWithoutEvent(ctx context.Context, before int64) error {
+	_, err := q.db.ExecContext(ctx, deleteArticlesWithoutEvent, before)
+	return err
+}
+
+const deleteEvents = `-- name: DeleteEvents :execrows
+DELETE FROM event WHERE last_seen_at < ?1
+`
+
+func (q *Queries) DeleteEvents(ctx context.Context, before int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteEvents, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markEventSeen = `-- name: MarkEventSeen :exec
+UPDATE event SET last_seen_at = ? WHERE id = ?
+`
+
+type MarkEventSeenParams struct {
+	LastSeenAt int64
+	ID         int64
+}
+
+func (q *Queries) MarkEventSeen(ctx context.Context, arg MarkEventSeenParams) error {
+	_, err := q.db.ExecContext(ctx, markEventSeen, arg.LastSeenAt, arg.ID)
+	return err
 }
 
 const markFailed = `-- name: MarkFailed :exec
@@ -188,6 +312,20 @@ func (q *Queries) SaveFetch(ctx context.Context, arg SaveFetchParams) error {
 		arg.LastFetchedAt,
 		arg.ID,
 	)
+	return err
+}
+
+const setArticleEvent = `-- name: SetArticleEvent :exec
+UPDATE article SET event_id = ? WHERE id = ?
+`
+
+type SetArticleEventParams struct {
+	EventID sql.NullInt64
+	ID      int64
+}
+
+func (q *Queries) SetArticleEvent(ctx context.Context, arg SetArticleEventParams) error {
+	_, err := q.db.ExecContext(ctx, setArticleEvent, arg.EventID, arg.ID)
 	return err
 }
 

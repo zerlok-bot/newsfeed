@@ -129,15 +129,85 @@ func savePost(ctx context.Context, q *queries.Queries, id domain.SourceID, post 
 	}); err != nil {
 		return false, err
 	}
+	article, err := q.ArticleByURL(ctx, post.Article.String())
+	if err != nil {
+		return false, err
+	}
+	if err := fileUnderEvent(ctx, q, article, at); err != nil {
+		return false, fmt.Errorf("find event: %w", err)
+	}
 	err = q.AddPost(ctx, queries.AddPostParams{
 		SourceID:    int64(id),
 		Guid:        entry.GUID,
-		URLNorm:     post.Article.String(),
+		ArticleID:   article.ID,
 		PublishedAt: unixTime(entry.PublishedAt),
 		ImageURL:    sql.NullString{String: entry.ImageURL, Valid: entry.ImageURL != ""},
 		FetchedAt:   at.Unix(),
 	})
 	return err == nil, err
+}
+
+// fileUnderEvent marks the article's event as seen at the given time. An article
+// without an event, new or stored before events existed, first gets one.
+func fileUnderEvent(ctx context.Context, q *queries.Queries, article queries.Article, at time.Time) error {
+	if article.EventID.Valid {
+		return q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: at.Unix(), ID: article.EventID.Int64})
+	}
+	rows, err := q.ArticlesOfRecentEvents(ctx, at.Add(-domain.EventWindow).Unix())
+	if err != nil {
+		return err
+	}
+	known := make([]domain.EventStory, len(rows))
+	for i, row := range rows {
+		known[i] = domain.EventStory{
+			Event: domain.EventID(row.EventID),
+			Story: domain.NewStory(row.Title, row.Summary, domain.Site(row.Site)),
+		}
+	}
+	story := domain.NewStory(article.Title, article.Summary, domain.Site(article.Site))
+	event, found := domain.MatchEvent(story, known)
+	if found {
+		err = q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: at.Unix(), ID: int64(event)})
+	} else {
+		var id int64
+		id, err = q.AddEvent(ctx, queries.AddEventParams{
+			Title:       article.Title,
+			TitleNorm:   story.Title(),
+			FirstSeenAt: article.FirstSeenAt,
+			LastSeenAt:  at.Unix(),
+		})
+		event = domain.EventID(id)
+	}
+	if err != nil {
+		return err
+	}
+	return q.SetArticleEvent(ctx, queries.SetArticleEventParams{
+		EventID: sql.NullInt64{Int64: int64(event), Valid: true},
+		ID:      article.ID,
+	})
+}
+
+// DeleteEvents deletes the events last seen before the given time with their
+// articles and posts, gives the freed space back to the file system, and returns
+// how many events it deleted. Articles stored before events existed go by the time
+// of their last post.
+func (db *DB) DeleteEvents(ctx context.Context, before time.Time) (int, error) {
+	var deleted int64
+	err := inTx(ctx, db.sql, func(tx *sql.Tx) error {
+		q := queries.New(tx)
+		var err error
+		if deleted, err = q.DeleteEvents(ctx, before.Unix()); err != nil {
+			return err
+		}
+		return q.DeleteArticlesWithoutEvent(ctx, before.Unix())
+	})
+	if err != nil {
+		return 0, fmt.Errorf("delete old events: %w", err)
+	}
+	if _, err := db.sql.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
+		return int(deleted), fmt.Errorf("shrink database: %w", err)
+	}
+	return int(deleted), nil
 }
 
 // MarkUnchanged records a fetch that brought nothing new.
