@@ -1,7 +1,8 @@
 # newsfeed
 
-A personal news service for one reader. It polls news sources and stores each new entry once in a
-SQLite file. It only makes outgoing connections.
+A personal news service for one reader. It polls news sources, stores each new entry once in a
+SQLite file, and groups the articles about the same news into one event. It only makes outgoing
+connections.
 
 ## Build and test
 
@@ -50,15 +51,35 @@ A source is polled every `interval_sec` (15 minutes by default, and never faster
 `site_block.host` is matched exactly against an article's host without its `www.`, `m.` or `amp.`
 prefix, so write it in lowercase and without the prefix.
 
+## Events
+
+Every post belongs to an article, and every article to an event. A new post is filed by the first
+rule that applies:
+
+1. Its link, normalized, is a stored article: it joins that article's event, however old.
+2. The article's title is at least 90% similar to one in an event last seen in the past 72 hours.
+3. The article shares a CVE id, in its title or text, with such an event.
+4. Otherwise it starts a new event.
+
+A wrong merge is worse than a missed one, so rule 2 has limits. The end of a title, as in
+"- The Verge", is ignored only when it names the article's own site. Titles never match when they
+are shorter than three words, when their numbers differ, when each has a word the other lacks, when
+one is much longer, or when the articles name different CVE ids.
+
+Every night at 04:00 Belgrade time the service deletes the events that got no new post for 30 days,
+with their articles and posts, and shrinks the file. A night when it isn't running is skipped; the
+next clean-up catches up.
+
 ## Layout
 
 | Package | Holds |
 |---|---|
 | `cmd/newsfeed` | flags and wiring |
-| `internal/domain` | sources, entries, URL normalization; depends on no other package here |
+| `internal/domain` | sources, entries, URL normalization, matching of articles to events; depends on no other package here |
 | `internal/fetching` | when to poll and what to keep; declares the `Reader` and `Store` it needs |
+| `internal/cleaning` | the nightly clean-up; declares the `Store` it needs |
 | `internal/sources` | a `Reader` for each source kind |
-| `internal/storage` | the `Store` in SQLite, with its migrations |
+| `internal/storage` | both `Store`s in SQLite, with the migrations |
 | `internal/storage/queries` | Go code that [sqlc](https://sqlc.dev) generates from `internal/storage/queries.sql`; not edited by hand |
 | `internal/integration` | tests of all of them together |
 

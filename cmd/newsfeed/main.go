@@ -1,4 +1,5 @@
-// Command newsfeed polls news sources and stores their entries in SQLite.
+// Command newsfeed polls news sources, stores their entries in SQLite and deletes old
+// ones.
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zerlok/newsfeed/internal/cleaning"
 	"github.com/zerlok/newsfeed/internal/fetching"
 	"github.com/zerlok/newsfeed/internal/sources"
 	"github.com/zerlok/newsfeed/internal/storage"
@@ -44,9 +46,20 @@ func run(ctx context.Context, dbPath string, log *slog.Logger) (err error) {
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
 	fetcher := fetching.New(db, readers, log, time.Now)
 
+	cleaner := cleaning.New(db, log, time.Now)
+
 	log.Info("newsfeed started", "db", dbPath)
-	var parts sync.WaitGroup
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var (
+		parts    sync.WaitGroup
+		cleanErr error
+	)
 	parts.Go(func() { fetcher.Run(ctx) })
+	parts.Go(func() {
+		defer stop() // without the clean-up the database would grow unnoticed
+		cleanErr = cleaner.Run(ctx)
+	})
 	parts.Wait()
-	return nil
+	return cleanErr
 }
