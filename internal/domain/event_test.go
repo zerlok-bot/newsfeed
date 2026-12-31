@@ -1,6 +1,10 @@
 package domain
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
 
 func TestMatchByTitle(t *testing.T) {
 	type article struct {
@@ -237,6 +241,23 @@ func TestDetailsNeedAWindow(t *testing.T) {
 		if joins(t, belgrade, belgradeOther, window[:size]) {
 			t.Errorf("joined with %d other events", size)
 		}
+	}
+}
+
+// In a full window the shared words of these titles are rare enough, so only
+// minCoverage keeps the articles apart.
+func TestOneMissingDetailInAFullWindow(t *testing.T) {
+	full := slices.Clone(window)
+	for i := range 1000 {
+		full = append(full, recent(EventID(1000+i), fmt.Sprintf("Report %d", i), ""))
+	}
+	first := article{"Coldplay announce Belgrade concert", "The British band will play at Ušće Park in June, the promoter said."}
+	const text = "The band will come to the stadium after the show in Belgrade."
+	if joins(t, first, article{"British band Coldplay announce Zagreb concert", text}, full) {
+		t.Error("joined a concert in another city")
+	}
+	if !joins(t, first, article{"British band Coldplay announce concert", text}, full) {
+		t.Error("the control pair is apart too, so the city wasn't the reason")
 	}
 }
 
