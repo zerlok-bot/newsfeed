@@ -1,9 +1,7 @@
 package domain
 
 import (
-	"maps"
 	"math"
-	"slices"
 	"testing"
 )
 
@@ -30,7 +28,7 @@ func TestNormalizeTitle(t *testing.T) {
 		"another outlet":               {"A new chip - The Verge", "example.com", "a new chip the verge"},
 		"hyphen inside a word":         {"A state-of-the-verge", "theverge.com", "a state of the verge"},
 		"marks between digits":         {"v1.26.1 wins 2-1, 1,000 times.", "example.com", "v1.26.1 wins 2-1 1,000 times"},
-		"language names":               {"C++, C# and #golang + C", "example.com", "c++ c# and golang c"},
+		"marks that end a name":        {"C++, C# and #golang + C", "example.com", "c++ c# and golang c"},
 		"cyrillic":                     {"Новый Чип — Хабр", "habr.com", "новый чип хабр"},
 		"no words":                     {"⚡️!", "example.com", ""},
 		"no site":                      {"A - B", "", "a b"},
@@ -68,12 +66,5 @@ func TestTokenSetRatio(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCVEIDs(t *testing.T) {
-	got := CVEIDs("Fix for cve-2026-12345 and CVE-2026-0001", "CVE-2026-0001 again; not CVE-2026-123 or CVE-26-12345")
-	if want := []string{"CVE-2026-0001", "CVE-2026-12345"}; !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
-		t.Errorf("got %v, want %v", got, want)
 	}
 }

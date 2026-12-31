@@ -2,7 +2,6 @@ package domain
 
 import (
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -16,8 +15,6 @@ var outletSeparators = []string{" - ", " | ", " — ", " – "}
 // outletFillers are words of an outlet's name that its host may leave out.
 var outletFillers = map[string]struct{}{"the": {}, "news": {}, "blog": {}, "com": {}}
 
-var cveID = regexp.MustCompile(`(?i)CVE-\d{4}-\d{4,}`)
-
 // NormalizeTitle reduces a title to lowercase words separated by single spaces,
 // without the name of the outlet at its end.
 //
@@ -30,24 +27,25 @@ func NormalizeTitle(title string, site Site) string {
 			cut, sepLen = i, len(sep)
 		}
 	}
-	if cut >= 0 && namesSite(titleWords(title[cut+sepLen:]), site) {
+	if cut >= 0 && namesSite(splitWords(title[cut+sepLen:]), site) {
 		title = title[:cut]
 	}
-	return strings.Join(titleWords(title), " ")
+	return strings.Join(splitWords(title), " ")
 }
 
-// titleWords splits a title at everything but letters and digits. Two kinds of
-// marks stay, because without them different things look the same: one between
-// digits, as in "1.26" and "2-1", and the end of "C++" and "C#".
-func titleWords(title string) []string {
-	runes := []rune(strings.ToLower(title))
+// splitWords splits a text into lowercase words at everything but letters and
+// digits. Two kinds of marks stay, because without them different things look the
+// same: one between digits, as in "1.26" and "2-1", and a "+" or "#" that ends a
+// name, as in "Disney+" and "C#".
+func splitWords(text string) []string {
+	runes := []rune(strings.ToLower(text))
 	at := func(i int) rune {
 		if i < 0 || i >= len(runes) {
 			return ' '
 		}
 		return runes[i]
 	}
-	var text strings.Builder
+	var kept strings.Builder
 	last := ' '
 	for i, r := range runes {
 		keep := unicode.IsLetter(r) || unicode.IsDigit(r) ||
@@ -57,10 +55,10 @@ func titleWords(title string) []string {
 		if !keep {
 			r = ' '
 		}
-		text.WriteRune(r)
+		kept.WriteRune(r)
 		last = r
 	}
-	return strings.Fields(text.String())
+	return strings.Fields(kept.String())
 }
 
 // namesSite reports whether the words are the name of the outlet at site.
@@ -165,15 +163,4 @@ func ratio(a, b string) float64 {
 		}
 	}
 	return 100 * (1 - float64(row[len(runesB)])/float64(total))
-}
-
-// CVEIDs returns the distinct CVE ids in the texts, in upper case.
-func CVEIDs(texts ...string) map[string]struct{} {
-	ids := map[string]struct{}{}
-	for _, text := range texts {
-		for _, id := range cveID.FindAllString(text, -1) {
-			ids[strings.ToUpper(id)] = struct{}{}
-		}
-	}
-	return ids
 }

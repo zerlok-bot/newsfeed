@@ -91,8 +91,9 @@ func (db *DB) SavePosts(ctx context.Context, id domain.SourceID, posts []domain.
 	added := 0
 	err := inTx(ctx, db.sql, func(tx *sql.Tx) error {
 		q := queries.New(tx)
+		filer := &eventFiler{q: q, at: at}
 		for _, post := range posts {
-			isNew, err := savePost(ctx, q, id, post, at)
+			isNew, err := savePost(ctx, q, filer, id, post, at)
 			if err != nil {
 				return fmt.Errorf("post %s: %w", post.Entry.GUID, err)
 			}
@@ -113,7 +114,7 @@ func (db *DB) SavePosts(ctx context.Context, id domain.SourceID, posts []domain.
 	return added, nil
 }
 
-func savePost(ctx context.Context, q *queries.Queries, id domain.SourceID, post domain.Post, at time.Time) (bool, error) {
+func savePost(ctx context.Context, q *queries.Queries, filer *eventFiler, id domain.SourceID, post domain.Post, at time.Time) (bool, error) {
 	entry := post.Entry
 	seen, err := q.PostExists(ctx, queries.PostExistsParams{SourceID: int64(id), Guid: entry.GUID})
 	if err != nil || seen {
@@ -133,7 +134,7 @@ func savePost(ctx context.Context, q *queries.Queries, id domain.SourceID, post 
 	if err != nil {
 		return false, err
 	}
-	if err := fileUnderEvent(ctx, q, article, at); err != nil {
+	if err := filer.file(ctx, article); err != nil {
 		return false, fmt.Errorf("find event: %w", err)
 	}
 	err = q.AddPost(ctx, queries.AddPostParams{
@@ -147,41 +148,75 @@ func savePost(ctx context.Context, q *queries.Queries, id domain.SourceID, post 
 	return err == nil, err
 }
 
-// fileUnderEvent marks the article's event as seen at the given time. An article
-// without an event, new or stored before events existed, first gets one.
-func fileUnderEvent(ctx context.Context, q *queries.Queries, article queries.Article, at time.Time) error {
-	if article.EventID.Valid {
-		return q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: at.Unix(), ID: article.EventID.Int64})
+// eventFiler files articles under events seen at one moment. It lives for one
+// transaction and reads the recent events once: reading all their texts for each
+// new article would take most of the time.
+type eventFiler struct {
+	q  *queries.Queries
+	at time.Time
+	// recent holds the stories of the recent events and events their ids. Both are
+	// nil until they are needed.
+	recent []domain.EventStory
+	events map[domain.EventID]struct{}
+}
+
+func (f *eventFiler) load(ctx context.Context) error {
+	if f.events != nil {
+		return nil
 	}
-	rows, err := q.ArticlesOfRecentEvents(ctx, at.Add(-domain.EventWindow).Unix())
+	rows, err := f.q.ArticlesOfRecentEvents(ctx, f.at.Add(-domain.EventWindow).Unix())
 	if err != nil {
 		return err
 	}
-	known := make([]domain.EventStory, len(rows))
-	for i, row := range rows {
-		known[i] = domain.EventStory{
-			Event: domain.EventID(row.EventID),
-			Story: domain.NewStory(row.Title, row.Summary, domain.Site(row.Site)),
+	f.recent, f.events = nil, map[domain.EventID]struct{}{}
+	for _, row := range rows {
+		f.add(domain.EventID(row.EventID), domain.NewStory(row.Title, row.Summary, domain.Site(row.Site)))
+	}
+	return nil
+}
+
+func (f *eventFiler) add(event domain.EventID, story domain.Story) {
+	f.recent = append(f.recent, domain.EventStory{Event: event, Story: story})
+	f.events[event] = struct{}{}
+}
+
+func (f *eventFiler) markSeen(ctx context.Context, event domain.EventID) error {
+	return f.q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: f.at.Unix(), ID: int64(event)})
+}
+
+// file marks the article's event as seen. An article without an event, new or
+// stored before events existed, first gets one.
+func (f *eventFiler) file(ctx context.Context, article queries.Article) error {
+	if article.EventID.Valid {
+		event := domain.EventID(article.EventID.Int64)
+		if _, ok := f.events[event]; !ok {
+			f.events = nil // an old event becomes recent, so the next article needs a new list
 		}
+		return f.markSeen(ctx, event)
+	}
+	if err := f.load(ctx); err != nil {
+		return err
 	}
 	story := domain.NewStory(article.Title, article.Summary, domain.Site(article.Site))
-	event, found := domain.MatchEvent(story, known)
+	event, found := domain.MatchEvent(story, f.recent)
+	var err error
 	if found {
-		err = q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: at.Unix(), ID: int64(event)})
+		err = f.markSeen(ctx, event)
 	} else {
 		var id int64
-		id, err = q.AddEvent(ctx, queries.AddEventParams{
+		id, err = f.q.AddEvent(ctx, queries.AddEventParams{
 			Title:       article.Title,
 			TitleNorm:   story.Title(),
 			FirstSeenAt: article.FirstSeenAt,
-			LastSeenAt:  at.Unix(),
+			LastSeenAt:  f.at.Unix(),
 		})
 		event = domain.EventID(id)
 	}
 	if err != nil {
 		return err
 	}
-	return q.SetArticleEvent(ctx, queries.SetArticleEventParams{
+	f.add(event, story)
+	return f.q.SetArticleEvent(ctx, queries.SetArticleEventParams{
 		EventID: sql.NullInt64{Int64: int64(event), Valid: true},
 		ID:      article.ID,
 	})

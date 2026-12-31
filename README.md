@@ -58,13 +58,25 @@ rule that applies:
 
 1. Its link, normalized, is a stored article: it joins that article's event, however old.
 2. The article's title is at least 90% similar to one in an event last seen in the past 72 hours.
-3. The article shares a CVE id, in its title or text, with such an event.
+3. Its details match those of an article in such an event: each title's words appear in the other
+   article's title or text.
 4. Otherwise it starts a new event.
 
-A wrong merge is worse than a missed one, so rule 2 has limits. The end of a title, as in
-"- The Verge", is ignored only when it names the article's own site. Titles never match when they
-are shorter than three words, when their numbers differ, when each has a word the other lacks, when
-one is much longer, or when the articles name different CVE ids.
+Nothing here depends on what the news is about. In rule 3 a word counts more the rarer it is among
+the events of the past 72 hours, so a version, a name, a city or a date matters more than
+"announces".
+
+A wrong merge is worse than a missed one, so both rules are strict:
+
+- The end of a title, as in "- The Verge", is ignored only when it names the article's own site.
+- Rule 2 never joins titles that are shorter than three words, whose numbers differ, that each have
+  a word the other lacks, or of which one is much longer.
+- Rule 3 needs one title's details all mentioned in the other article, and at least 90% of the other
+  title's details, by weight, mentioned in the first. A number must always be mentioned, and a
+  number that replaces another one keeps the articles apart. The titles must also share rare words,
+  which a window of only a few events can't have, and the articles must come from different sites.
+
+Reports of the same news in quite different words stay separate events.
 
 Every night at 04:00 Belgrade time the service deletes the events that got no new post for 30 days,
 with their articles and posts, and shrinks the file. A night when it isn't running is skipped; the

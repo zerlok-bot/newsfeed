@@ -52,12 +52,6 @@ func TestSecondArticleJoinsEvent(t *testing.T) {
 		"after window":  {verge, titled(t, "https://arstechnica.com/1", foldable+" | Ars Technica", ""), window + time.Second, 2},
 		"other story":   {verge, titled(t, "https://arstechnica.com/1", "EU fines Meta over ad rules", ""), time.Hour, 2},
 		"same article":  {verge, titled(t, "https://theverge.com/1?utm_source=x", "New title", ""), 10 * day, 1},
-		"shared CVE": {
-			titled(t, "https://a.example/1", "Attackers exploit Citrix bug", "It is CVE-2026-1234."),
-			titled(t, "https://b.example/1", "Patch NetScaler now: cve-2026-1234", ""), time.Hour, 1},
-		"shared CVE after window": {
-			titled(t, "https://a.example/1", "Attackers exploit Citrix bug", "It is CVE-2026-1234."),
-			titled(t, "https://b.example/1", "Patch NetScaler now: cve-2026-1234", ""), window + time.Second, 2},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -87,6 +81,34 @@ func TestSecondArticleJoinsEvent(t *testing.T) {
 	}
 }
 
+func TestArticlesWithTheSameDetailsJoin(t *testing.T) {
+	var others []domain.Post
+	for i := range 40 {
+		others = append(others, titled(t, fmt.Sprintf("https://other.example/%d", i), fmt.Sprintf("Story %d from the city", i), "The band announced a concert."))
+	}
+	first := titled(t, "https://a.example/1", "Coldplay to play Belgrade's Ušće Park on 5 June", "The band announced the concert on Monday.")
+	const text = "The British band will play at Ušće Park, the promoter said."
+	tests := map[string]struct {
+		title  string
+		after  time.Duration
+		events int // apart from the others
+	}{
+		"same details": {"Coldplay announce Belgrade concert for June 5", domain.EventWindow, 1},
+		"after window": {"Coldplay announce Belgrade concert for June 5", domain.EventWindow + time.Second, 2},
+		"other date":   {"Coldplay announce Belgrade concert for June 6", time.Hour, 2},
+		"other city":   {"Coldplay announce Zagreb concert for June 5", time.Hour, 2},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, _ := openTemp(t)
+			source := addFeed(t, db, "https://example.com/feed")
+			save(t, db, source, noon, append(others, first)...)
+			save(t, db, source, noon.Add(tt.after), titled(t, "https://b.example/1", tt.title, text))
+			db.check(t, len(others)+2, len(others)+2, len(others)+tt.events)
+		})
+	}
+}
+
 func TestEveryJoinExtendsTheWindow(t *testing.T) {
 	db, _ := openTemp(t)
 	source := addFeed(t, db, "https://example.com/feed")
@@ -95,6 +117,22 @@ func TestEveryJoinExtendsTheWindow(t *testing.T) {
 			titled(t, fmt.Sprintf("https://example.com/%d", i), "Apple unveils a foldable iPhone", ""))
 	}
 	db.check(t, 3, 3, 1)
+}
+
+// The second batch revives an old event after the recent ones were read.
+func TestOldEventIsRecentAgainWithinABatch(t *testing.T) {
+	const title = "Apple unveils a foldable iPhone"
+	db, _ := openTemp(t)
+	source := addFeed(t, db, "https://example.com/feed")
+	save(t, db, source, noon, titled(t, "https://a.example/1", title, ""))
+
+	revived := titled(t, "https://a.example/1", title, "")
+	revived.Entry.GUID = "another post"
+	save(t, db, source, noon.Add(10*day),
+		titled(t, "https://a.example/2", "EU fines Meta over ad rules", ""),
+		revived,
+		titled(t, "https://b.example/1", title, ""))
+	db.check(t, 4, 3, 2)
 }
 
 func TestSamePostAgainDoesNotTouchItsEvent(t *testing.T) {
