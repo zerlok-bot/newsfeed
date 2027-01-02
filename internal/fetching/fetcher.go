@@ -56,14 +56,18 @@ func New(store Store, readers map[domain.SourceKind]Reader, log *slog.Logger, no
 	return &Fetcher{store: store, readers: readers, log: log, now: now}
 }
 
-// Run polls the sources one at a time until ctx is cancelled.
-func (f *Fetcher) Run(ctx context.Context) {
+// Run polls the sources one at a time until ctx is cancelled. Errors of a
+// source or the store are logged and tried again later, so they don't end it.
+func (f *Fetcher) Run(ctx context.Context) error {
 	// The attempts are also kept in memory: if the store can't record one, the
 	// source must still wait for its interval.
 	attempts := map[domain.SourceID]time.Time{}
 	for ctx.Err() == nil {
 		wait := maxIdle
 		sources, err := f.store.Sources(ctx)
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil {
 			f.log.ErrorContext(ctx, "can't list sources", "error", err)
 		} else if src, dueAt, ok := nextDue(sources, attempts); ok {
@@ -79,6 +83,7 @@ func (f *Fetcher) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+	return nil
 }
 
 // nextDue picks the source to poll next and says when. Telegram channels also

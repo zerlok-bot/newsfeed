@@ -161,7 +161,9 @@ func pollTimes(t *testing.T, store *fakeStore, runFor time.Duration) map[domain.
 		}, time.Now)
 		ctx, cancel := context.WithTimeout(t.Context(), runFor)
 		defer cancel()
-		fetcher.Run(ctx)
+		if err := fetcher.Run(ctx); err != nil {
+			t.Error(err)
+		}
 	})
 	return polled
 }

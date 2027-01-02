@@ -32,6 +32,11 @@ GitHub Actions runs vet, the tests and the linter on pull requests and on pushes
 
 An invalid value stops the service at startup with exit code 2.
 
+SIGINT (Ctrl+C) or SIGTERM stops the service with exit code 0. It starts no new work, and a write in
+progress finishes or is rolled back. If a part of the service fails, the others are stopped the same
+way and the exit code is 1. A part that is still running 5 seconds after the stop is abandoned, also
+with exit code 1. A second signal ends the service at once.
+
 The database is created on the first start and migrated on later ones. Sources are rows of the
 `source` table, and the running service picks up a new one within a minute:
 
@@ -94,7 +99,7 @@ skipped when the service isn't running at that time; the next one catches up.
 
 | Package | Holds |
 |---|---|
-| `cmd/newsfeed` | flags and wiring |
+| `cmd/newsfeed` | flags, wiring, and starting and stopping the parts |
 | `internal/domain` | sources, entries, URL normalization, matching of articles to events; depends on no other package here |
 | `internal/fetching` | when to poll and what to keep; declares the `Reader` and `Store` it needs |
 | `internal/cleaning` | the daily clean-up; declares the `Store` it needs |

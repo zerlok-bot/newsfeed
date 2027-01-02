@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -20,7 +19,14 @@ import (
 	"github.com/zerlok/newsfeed/internal/storage"
 )
 
-const requestTimeout = 30 * time.Second
+const (
+	requestTimeout = 30 * time.Second
+
+	// shutdownLimit bounds the wait for the parts to stop. A cancelled request or
+	// transaction ends well within it, and it is shorter than the 10 seconds after
+	// which Docker kills a container.
+	shutdownLimit = 5 * time.Second
+)
 
 func main() {
 	cfg, err := parseFlags(os.Args[1:], os.Stderr)
@@ -33,38 +39,32 @@ func main() {
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// After the first signal the default handling is back, so a second one ends the
+	// process at once.
+	context.AfterFunc(ctx, stop)
 
 	if err := run(ctx, cfg, log); err != nil {
 		log.Error("newsfeed stopped", "error", err)
 		os.Exit(1)
 	}
+	log.Info("newsfeed stopped")
 }
 
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	db, err := storage.Open(ctx, cfg.dbPath)
 	if err != nil {
+		if ctx.Err() != nil && onlyCancelled(err) {
+			return nil
+		}
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
-	fetcher := fetching.New(db, readers, log, time.Now)
-
-	cleaner := cleaning.New(db, cfg.cleanup, log, time.Now)
 
 	log.Info("newsfeed started", "db", cfg.dbPath, "cleanup", cfg.cleanup)
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	var (
-		parts    sync.WaitGroup
-		cleanErr error
+	return runParts(ctx, shutdownLimit,
+		part{"fetcher", fetching.New(db, readers, log, time.Now).Run},
+		part{"clean-up", cleaning.New(db, cfg.cleanup, log, time.Now).Run},
 	)
-	parts.Go(func() { fetcher.Run(ctx) })
-	parts.Go(func() {
-		defer stop() // without the clean-up the database would grow unnoticed
-		cleanErr = cleaner.Run(ctx)
-	})
-	parts.Wait()
-	return cleanErr
 }
