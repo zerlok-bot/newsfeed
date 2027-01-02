@@ -4,6 +4,7 @@ package integration
 
 import (
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -247,5 +248,38 @@ func TestBlockedHostFromHackerNews(t *testing.T) {
 	var articles int
 	if err := w.sql.QueryRow(`SELECT count(*) FROM article`).Scan(&articles); err != nil || articles != 1 {
 		t.Errorf("%d articles, %v", articles, err)
+	}
+}
+
+func TestOneArticleFromThreeSources(t *testing.T) {
+	const feed = `<rss version="2.0"><channel><item><title>%s</title><link>%s</link><guid>%s</guid></item></channel></rss>`
+	const message = `<div class="tgme_widget_message" data-post="chips/7">
+		<div class="js-message_text">Look at this</div>
+		<a class="tgme_widget_message_link_preview" href="https://m.example.com/news/chip/?utm_source=telegram">
+			<div class="link_preview_title">A new chip</div></a>
+		<a class="tgme_widget_message_date"><time datetime="2026-12-30T19:00:00+00:00"></time></a></div>`
+	w := newWorld(t)
+	for _, src := range []struct {
+		kind      domain.SourceKind
+		url, page string
+	}{
+		{domain.KindFeed, "https://example.com/feed", fmt.Sprintf(feed, "Example presents its new chip", "https://www.example.com/news/chip", "1")},
+		{domain.KindHN, "https://hnrss.org/frontpage", fmt.Sprintf(feed, "Example&apos;s chip is fast", "https://example.com/news/chip?ref=hn", "2")},
+		{domain.KindTelegram, "https://t.me/s/chips", message},
+	} {
+		w.site.pages[src.url] = src.page
+		if _, err := w.db.AddSource(t.Context(), domain.Source{Kind: src.kind, URL: src.url}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w.run()
+
+	var posts, articles, events int
+	if err := w.sql.QueryRow(`SELECT (SELECT count(*) FROM post), (SELECT count(*) FROM article), (SELECT count(*) FROM event)`).Scan(&posts, &articles, &events); err != nil {
+		t.Fatal(err)
+	}
+	if posts != 3 || articles != 1 || events != 1 {
+		t.Errorf("%d posts, %d articles, %d events, want 3, 1, 1", posts, articles, events)
 	}
 }

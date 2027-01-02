@@ -8,6 +8,17 @@ import (
 	"database/sql"
 )
 
+type Article struct {
+	ID          int64
+	EventID     sql.NullInt64
+	URLNorm     string
+	URL         string
+	Site        string
+	Title       string
+	Summary     string
+	FirstSeenAt int64
+}
+
 type Source struct {
 	ID            int64
 	Kind          string

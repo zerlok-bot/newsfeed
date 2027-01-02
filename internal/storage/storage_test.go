@@ -66,7 +66,7 @@ func TestOpenSetsUpTheFile(t *testing.T) {
 		"journal_mode": "wal",
 		"auto_vacuum":  "2", // INCREMENTAL
 		"foreign_keys": "1",
-		"user_version": "1",
+		"user_version": "2",
 	} {
 		var got string
 		if err := db.sql.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
@@ -258,9 +258,7 @@ func TestCascades(t *testing.T) {
 			if _, err := db.SavePosts(t.Context(), id, []domain.Post{post(t, "1", "https://example.com/a")}, domain.Validators{}, noon); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.sql.Exec(`
-				INSERT INTO event (id, title_norm, first_seen_at, last_seen_at) VALUES (1, 'a', 0, 0);
-				UPDATE article SET event_id = 1;` + tt.statement); err != nil {
+			if _, err := db.sql.Exec(tt.statement); err != nil {
 				t.Fatal(err)
 			}
 			if p, a, s := db.count(t, "post"), db.count(t, "article"), db.count(t, "source"); p != tt.posts || a != tt.articles || s != tt.sources {

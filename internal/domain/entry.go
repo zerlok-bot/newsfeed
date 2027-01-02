@@ -4,7 +4,7 @@ import "time"
 
 // MaxEntryAge matches the retention of stored posts. A feed can serve an entry
 // again after its post was deleted, and an older entry would then look new.
-const MaxEntryAge = 30 * 24 * time.Hour
+const MaxEntryAge = EventRetention
 
 // Entry is one item as a source served it.
 type Entry struct {
