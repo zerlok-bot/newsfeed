@@ -59,7 +59,8 @@ func TestRunCleansEveryDay(t *testing.T) {
 				time.Sleep(time.Until(time.Date(2026, 3, 27, 12, 0, 0, 0, time.UTC)))
 				ctx, cancel := context.WithTimeout(t.Context(), 3*24*time.Hour)
 				defer cancel()
-				if err := New(store, tt.schedule, slog.New(slog.DiscardHandler), time.Now).Run(ctx); err != nil {
+				cleaner := New(store, tt.schedule, slog.New(slog.DiscardHandler), time.Now)
+				if err := errors.Join(cleaner.Run(ctx), cleaner.Close(t.Context())); err != nil {
 					t.Error(err)
 				}
 			})
@@ -84,18 +85,40 @@ func (s *slowStore) DeleteEvents(ctx context.Context, _ time.Time) (int, error) 
 	return 0, ctx.Err()
 }
 
-func TestRunWaitsForACleanUpInProgress(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store := &slowStore{}
-		ctx, cancel := context.WithTimeout(t.Context(), 24*time.Hour)
-		defer cancel()
-		if err := New(store, Schedule{Hour: 4, Zone: time.UTC}, slog.New(slog.DiscardHandler), time.Now).Run(ctx); err != nil {
-			t.Error(err)
-		}
-		if !store.rolledBack {
-			t.Error("returned before the clean-up ended")
-		}
-	})
+func TestCloseWaitsForACleanUpInProgress(t *testing.T) {
+	tests := map[string]struct {
+		limit          time.Duration
+		want           error
+		wantRolledBack bool
+		wantTook       time.Duration
+	}{
+		"until it ends":              {time.Minute, nil, true, time.Second},
+		"no longer than it may take": {time.Second / 2, context.DeadlineExceeded, false, time.Second / 2},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := &slowStore{}
+				cleaner := New(store, Schedule{Hour: 4, Zone: time.UTC}, slog.New(slog.DiscardHandler), time.Now)
+				ctx, cancel := context.WithTimeout(t.Context(), 24*time.Hour)
+				defer cancel()
+				if err := cleaner.Run(ctx); err != nil {
+					t.Error(err)
+				}
+
+				closeCtx, cancelClose := context.WithTimeout(t.Context(), tt.limit)
+				defer cancelClose()
+				start := time.Now()
+				if err := cleaner.Close(closeCtx); !errors.Is(err, tt.want) {
+					t.Errorf("got %v, want %v", err, tt.want)
+				}
+				if took := time.Since(start); took != tt.wantTook || store.rolledBack != tt.wantRolledBack {
+					t.Errorf("took %v, rolled back: %t", took, store.rolledBack)
+				}
+				time.Sleep(time.Minute) // lets the abandoned clean-up end
+			})
+		})
+	}
 }
 
 func TestRunRejectsAnInvalidSchedule(t *testing.T) {
@@ -104,8 +127,12 @@ func TestRunRejectsAnInvalidSchedule(t *testing.T) {
 		"zone": {Hour: 4},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := New(&fakeStore{}, schedule, slog.New(slog.DiscardHandler), time.Now).Run(t.Context()); err == nil {
+			cleaner := New(&fakeStore{}, schedule, slog.New(slog.DiscardHandler), time.Now)
+			if err := cleaner.Run(t.Context()); err == nil {
 				t.Error("accepted")
+			}
+			if err := cleaner.Close(t.Context()); err != nil {
+				t.Errorf("close: %v", err)
 			}
 		})
 	}

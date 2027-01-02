@@ -22,9 +22,9 @@ import (
 const (
 	requestTimeout = 30 * time.Second
 
-	// shutdownLimit bounds the wait for the parts to stop. A cancelled request or
-	// transaction ends well within it, and it is shorter than the 10 seconds after
-	// which Docker kills a container.
+	// shutdownLimit bounds the wait for the workers to stop and close. A cancelled
+	// request or transaction ends well within it, and it is shorter than the 10
+	// seconds after which Docker kills a container.
 	shutdownLimit = 5 * time.Second
 )
 
@@ -63,8 +63,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
 
 	log.Info("newsfeed started", "db", cfg.dbPath, "cleanup", cfg.cleanup)
-	return runParts(ctx, shutdownLimit,
-		part{"fetcher", fetching.New(db, readers, log, time.Now).Run},
-		part{"clean-up", cleaning.New(db, cfg.cleanup, log, time.Now).Run},
+	return runWorkers(ctx, shutdownLimit,
+		namedWorker{"fetcher", fetching.New(db, readers, log, time.Now)},
+		namedWorker{"clean-up", cleaning.New(db, cfg.cleanup, log, time.Now)},
 	)
 }

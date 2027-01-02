@@ -86,6 +86,9 @@ func (f *Fetcher) Run(ctx context.Context) error {
 	return nil
 }
 
+// Close has nothing to release: Run keeps nothing open when it returns.
+func (*Fetcher) Close(context.Context) error { return nil }
+
 // nextDue picks the source to poll next and says when. Telegram channels also
 // keep telegramGap between each other.
 func nextDue(sources []domain.Source, attempts map[domain.SourceID]time.Time) (next domain.Source, dueAt time.Time, ok bool) {

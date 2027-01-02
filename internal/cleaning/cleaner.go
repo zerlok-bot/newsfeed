@@ -3,7 +3,6 @@ package cleaning
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -36,6 +35,8 @@ type Cleaner struct {
 	schedule Schedule
 	log      *slog.Logger
 	now      func() time.Time
+
+	scheduler gocron.Scheduler // set by Run, shut down by Close
 }
 
 // New builds a cleaner. now is the clock, normally time.Now.
@@ -43,27 +44,34 @@ func New(store Store, schedule Schedule, log *slog.Logger, now func() time.Time)
 	return &Cleaner{store: store, schedule: schedule, log: log, now: now}
 }
 
-// Run cleans up every day on schedule until ctx is cancelled, then waits for a
-// clean-up in progress to end. It fails if the schedule can't be set up or stopped;
-// a failed clean-up is only logged, and the next day catches up.
+// Run cleans up every day on schedule until ctx is cancelled, which also cancels a
+// clean-up in progress. It fails if the schedule can't be set up; a failed clean-up
+// is only logged, and the next day catches up. Close must follow.
 func (c *Cleaner) Run(ctx context.Context) error {
 	scheduler, err := gocron.NewScheduler(gocron.WithLocation(c.schedule.Zone))
 	if err != nil {
 		return fmt.Errorf("schedule clean-up: %w", err)
 	}
+	c.scheduler = scheduler
 	_, err = scheduler.NewJob(
 		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(c.schedule.Hour, c.schedule.Minute, 0))),
 		gocron.NewTask(func() { c.cleanAndLog(ctx) }),
 	)
 	if err != nil {
-		return errors.Join(fmt.Errorf("schedule clean-up: %w", err), scheduler.Shutdown())
+		return fmt.Errorf("schedule clean-up: %w", err)
 	}
 	scheduler.Start()
 	<-ctx.Done()
-	if err := scheduler.Shutdown(); err != nil {
-		return fmt.Errorf("stop clean-up: %w", err)
-	}
 	return nil
+}
+
+// Close shuts the schedule down after Run has returned. It waits until a clean-up in
+// progress has ended or ctx is cancelled.
+func (c *Cleaner) Close(ctx context.Context) error {
+	if c.scheduler == nil { // Run failed before there was one
+		return nil
+	}
+	return c.scheduler.ShutdownWithContext(ctx)
 }
 
 func (c *Cleaner) cleanAndLog(ctx context.Context) {
