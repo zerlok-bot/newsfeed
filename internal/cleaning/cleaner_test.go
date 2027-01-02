@@ -14,11 +14,17 @@ import (
 
 type fakeStore struct {
 	cutoffs []time.Time
+	mutes   []time.Time // the times DeleteExpiredMutes was called with
 	err     error
 }
 
 func (s *fakeStore) DeleteEvents(_ context.Context, before time.Time) (int, error) {
 	s.cutoffs = append(s.cutoffs, before)
+	return 0, s.err
+}
+
+func (s *fakeStore) DeleteExpiredMutes(_ context.Context, at time.Time) (int, error) {
+	s.mutes = append(s.mutes, at)
 	return 0, s.err
 }
 
@@ -71,6 +77,14 @@ func TestRunCleansEveryDay(t *testing.T) {
 			if !slices.Equal(days, tt.want) {
 				t.Errorf("cleaned at %v, want %v", days, tt.want)
 			}
+			for i, at := range store.mutes {
+				if !at.Equal(store.cutoffs[i].Add(domain.EventRetention)) {
+					t.Errorf("mutes cleaned as of %v", at)
+				}
+			}
+			if len(store.mutes) != len(tt.want) {
+				t.Errorf("mutes cleaned %d times", len(store.mutes))
+			}
 		})
 	}
 }
@@ -84,6 +98,8 @@ func (s *slowStore) DeleteEvents(ctx context.Context, _ time.Time) (int, error) 
 	s.rolledBack = true
 	return 0, ctx.Err()
 }
+
+func (*slowStore) DeleteExpiredMutes(context.Context, time.Time) (int, error) { return 0, nil }
 
 func TestCloseWaitsForACleanUpInProgress(t *testing.T) {
 	tests := map[string]struct {

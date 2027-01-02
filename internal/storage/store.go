@@ -86,14 +86,25 @@ func (db *DB) BlockedSites(ctx context.Context) (map[domain.Site]struct{}, error
 
 // SavePosts stores the posts not seen before together with the outcome of the
 // fetch, and returns how many were new. All of it is one transaction: validators
-// saved without their entries would make the server hide those entries for good.
+// saved without their entries would make the server hide those entries for good, and
+// a post saved without its alert would never cause one.
 func (db *DB) SavePosts(ctx context.Context, id domain.SourceID, posts []domain.Post, validators domain.Validators, at time.Time) (int, error) {
 	added := 0
 	err := inTx(ctx, db.sql, func(tx *sql.Tx) error {
 		q := queries.New(tx)
-		filer := &eventFiler{q: q, at: at}
+		wasRead, err := q.SourceWasRead(ctx, int64(id))
+		if err != nil {
+			return err
+		}
+		saver := &postSaver{
+			q:      q,
+			source: id,
+			at:     at,
+			filer:  &eventFiler{q: q, at: at},
+			alerts: &alertDecider{q: q, source: id, at: at, firstRead: !wasRead},
+		}
 		for _, post := range posts {
-			isNew, err := savePost(ctx, q, filer, id, post, at)
+			isNew, err := saver.save(ctx, post)
 			if err != nil {
 				return fmt.Errorf("post %s: %w", post.Entry.GUID, err)
 			}
@@ -101,11 +112,17 @@ func (db *DB) SavePosts(ctx context.Context, id domain.SourceID, posts []domain.
 				added++
 			}
 		}
+		if err := q.DeleteUndatedEntries(ctx, queries.DeleteUndatedEntriesParams{
+			SourceID: int64(id),
+			Before:   at.Add(-domain.EventRetention).Unix(),
+		}); err != nil {
+			return err
+		}
 		return q.SaveFetch(ctx, queries.SaveFetchParams{
-			Etag:          validators.ETag,
-			LastModified:  validators.LastModified,
-			LastFetchedAt: unixTime(at),
-			ID:            int64(id),
+			Etag:         validators.ETag,
+			LastModified: validators.LastModified,
+			At:           unixTime(at),
+			ID:           int64(id),
 		})
 	})
 	if err != nil {
@@ -114,9 +131,20 @@ func (db *DB) SavePosts(ctx context.Context, id domain.SourceID, posts []domain.
 	return added, nil
 }
 
-func savePost(ctx context.Context, q *queries.Queries, filer *eventFiler, id domain.SourceID, post domain.Post, at time.Time) (bool, error) {
-	entry := post.Entry
-	seen, err := q.PostExists(ctx, queries.PostExistsParams{SourceID: int64(id), Guid: entry.GUID})
+// postSaver stores the posts of one fetch.
+type postSaver struct {
+	q      *queries.Queries
+	source domain.SourceID
+	at     time.Time
+	filer  *eventFiler
+	alerts *alertDecider
+}
+
+// save stores a post with its article, event and alert, and reports whether the post
+// was new.
+func (s *postSaver) save(ctx context.Context, post domain.Post) (bool, error) {
+	entry, q, at := post.Entry, s.q, s.at
+	seen, err := s.seen(ctx, entry)
 	if err != nil || seen {
 		return false, err
 	}
@@ -134,18 +162,41 @@ func savePost(ctx context.Context, q *queries.Queries, filer *eventFiler, id dom
 	if err != nil {
 		return false, err
 	}
-	if err := filer.file(ctx, article); err != nil {
+	event, err := s.filer.file(ctx, article)
+	if err != nil {
 		return false, fmt.Errorf("find event: %w", err)
 	}
-	err = q.AddPost(ctx, queries.AddPostParams{
-		SourceID:    int64(id),
+	if err := q.AddPost(ctx, queries.AddPostParams{
+		SourceID:    int64(s.source),
 		Guid:        entry.GUID,
 		ArticleID:   article.ID,
 		PublishedAt: unixTime(entry.PublishedAt),
 		ImageURL:    sql.NullString{String: entry.ImageURL, Valid: entry.ImageURL != ""},
 		FetchedAt:   at.Unix(),
+	}); err != nil {
+		return false, err
+	}
+	if err := s.alerts.decide(ctx, event, article, post); err != nil {
+		return false, fmt.Errorf("decide on alert: %w", err)
+	}
+	return true, nil
+}
+
+// seen reports whether the source has brought the entry before. The post of an entry
+// without a date can be gone although the source still lists the entry, so such
+// entries are remembered apart from the posts.
+func (s *postSaver) seen(ctx context.Context, entry domain.Entry) (bool, error) {
+	seen, err := s.q.PostExists(ctx, queries.PostExistsParams{SourceID: int64(s.source), Guid: entry.GUID})
+	if err != nil || !entry.PublishedAt.IsZero() {
+		return seen, err
+	}
+	listed, err := s.q.UndatedEntryExists(ctx, queries.UndatedEntryExistsParams{SourceID: int64(s.source), Guid: entry.GUID})
+	if err != nil {
+		return false, err
+	}
+	return seen || listed, s.q.MarkUndatedEntryListed(ctx, queries.MarkUndatedEntryListedParams{
+		SourceID: int64(s.source), Guid: entry.GUID, LastListedAt: s.at.Unix(),
 	})
-	return err == nil, err
 }
 
 // eventFiler files articles under events seen at one moment. It lives for one
@@ -184,18 +235,18 @@ func (f *eventFiler) markSeen(ctx context.Context, event domain.EventID) error {
 	return f.q.MarkEventSeen(ctx, queries.MarkEventSeenParams{LastSeenAt: f.at.Unix(), ID: int64(event)})
 }
 
-// file marks the article's event as seen. An article without an event, new or
-// stored before events existed, first gets one.
-func (f *eventFiler) file(ctx context.Context, article queries.Article) error {
+// file marks the article's event as seen and returns it. An article without an event,
+// new or stored before events existed, first gets one.
+func (f *eventFiler) file(ctx context.Context, article queries.Article) (domain.EventID, error) {
 	if article.EventID.Valid {
 		event := domain.EventID(article.EventID.Int64)
 		if _, ok := f.events[event]; !ok {
 			f.events = nil // an old event becomes recent, so the next article needs a new list
 		}
-		return f.markSeen(ctx, event)
+		return event, f.markSeen(ctx, event)
 	}
 	if err := f.load(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	story := domain.NewStory(article.Title, article.Summary, domain.Site(article.Site))
 	event, found := domain.MatchEvent(story, f.recent)
@@ -213,10 +264,10 @@ func (f *eventFiler) file(ctx context.Context, article queries.Article) error {
 		event = domain.EventID(id)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	f.add(event, story)
-	return f.q.SetArticleEvent(ctx, queries.SetArticleEventParams{
+	return event, f.q.SetArticleEvent(ctx, queries.SetArticleEventParams{
 		EventID: sql.NullInt64{Int64: int64(event), Valid: true},
 		ID:      article.ID,
 	})

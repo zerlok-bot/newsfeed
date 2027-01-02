@@ -9,17 +9,26 @@ import (
 	_ "time/tzdata" // the host may have no time zone database
 
 	"github.com/zerlok/newsfeed/internal/cleaning"
+	"github.com/zerlok/newsfeed/internal/telegram"
 )
 
 // config holds the settings of the service.
 type config struct {
-	dbPath  string
-	cleanup cleaning.Schedule
+	dbPath   string
+	cleanup  cleaning.Schedule
+	telegram telegram.Account
 }
 
-// parseFlags reads the settings from the command line. It also writes what is wrong
-// with them to output.
-func parseFlags(args []string, output io.Writer) (config, error) {
+// Environment variables of the secrets. Flags would show them in the process list.
+const (
+	tokenVariable  = "NEWSFEED_TELEGRAM_TOKEN"
+	chatIDVariable = "NEWSFEED_TELEGRAM_CHAT_ID"
+)
+
+// parseConfig reads the settings from the command line and the secrets from the
+// environment. It also writes what is wrong with them to output, without quoting a
+// secret.
+func parseConfig(args []string, getenv func(string) string, output io.Writer) (config, error) {
 	flags := flag.NewFlagSet("newsfeed", flag.ContinueOnError)
 	flags.SetOutput(output)
 	dbPath := flags.String("db", "newsfeed.db", "path to the SQLite database, created if missing")
@@ -29,12 +38,26 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		return config{}, err // already written by Parse
 	}
 
-	cleanup, err := parseSchedule(*cleanupAt, *cleanupZone)
-	if err != nil {
+	cleanup, cleanupErr := parseSchedule(*cleanupAt, *cleanupZone)
+	account, accountErr := parseAccount(getenv)
+	if err := errors.Join(cleanupErr, accountErr); err != nil {
 		_, _ = fmt.Fprintln(output, err)
 		return config{}, err
 	}
-	return config{dbPath: *dbPath, cleanup: cleanup}, nil
+	return config{dbPath: *dbPath, cleanup: cleanup, telegram: account}, nil
+}
+
+// parseAccount requires both values: without them every alert would be lost unnoticed.
+func parseAccount(getenv func(string) string) (telegram.Account, error) {
+	account, err := telegram.ParseAccount(getenv(tokenVariable), getenv(chatIDVariable))
+	var tokenErr, chatErr error
+	if errors.Is(err, telegram.ErrInvalidToken) {
+		tokenErr = fmt.Errorf("missing or invalid %s: %w", tokenVariable, telegram.ErrInvalidToken)
+	}
+	if errors.Is(err, telegram.ErrInvalidChatID) {
+		chatErr = fmt.Errorf("missing or invalid %s: %w", chatIDVariable, telegram.ErrInvalidChatID)
+	}
+	return account, errors.Join(tokenErr, chatErr)
 }
 
 // parseSchedule reports every invalid value, not only the first one.

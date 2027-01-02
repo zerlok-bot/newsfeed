@@ -29,4 +29,6 @@ func (e Entry) Expired(now time.Time) bool {
 type Post struct {
 	Entry   Entry
 	Article ArticleURL
+	// Critical are the rules that apply to the entry, the strong matches first.
+	Critical []RuleMatch
 }

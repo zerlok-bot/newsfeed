@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/zerlok/newsfeed/internal/storage"
 )
 
 const testLimit = 5 * time.Second
@@ -218,7 +221,7 @@ func errorText(err error) string {
 }
 
 func TestRunStoppedWhileOpeningTheDatabase(t *testing.T) {
-	cfg, err := parseFlags([]string{"-db", filepath.Join(t.TempDir(), "news.db")}, &strings.Builder{})
+	cfg, err := parseConfig([]string{"-db", filepath.Join(t.TempDir(), "news.db")}, environment(nil), &strings.Builder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,5 +229,36 @@ func TestRunStoppedWhileOpeningTheDatabase(t *testing.T) {
 	cancel()
 	if err := run(ctx, cfg, slog.New(slog.DiscardHandler)); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestRunRejectsAnInvalidRule(t *testing.T) {
+	if testing.Short() {
+		t.Skip("needs a database file")
+	}
+	path := filepath.Join(t.TempDir(), "news.db")
+	db, err := storage.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO rule (kind, value) VALUES ('title_regex', 'a(b')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := parseConfig([]string{"-db", path}, environment(nil), &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), `title_regex "a(b"`) {
+		t.Errorf("got %v", err)
 	}
 }

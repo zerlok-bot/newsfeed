@@ -8,6 +8,20 @@ import (
 	"database/sql"
 )
 
+type Alert struct {
+	ID        int64
+	EventID   int64
+	ArticleID int64
+	SourceID  int64
+	RuleID    int64
+	WordID    sql.NullInt64
+	Title     string
+	Attempts  int64
+	RetryAt   int64
+	SentAt    sql.NullInt64
+	MessageID sql.NullInt64
+}
+
 type Article struct {
 	ID          int64
 	EventID     sql.NullInt64
@@ -17,6 +31,13 @@ type Article struct {
 	Title       string
 	Summary     string
 	FirstSeenAt int64
+}
+
+type Rule struct {
+	ID        int64
+	Kind      string
+	Value     string
+	AlwaysAsk int64
 }
 
 type Source struct {
@@ -30,4 +51,5 @@ type Source struct {
 	LastModified  string
 	LastFetchedAt sql.NullInt64
 	ErrorCount    int64
+	FirstReadAt   sql.NullInt64
 }

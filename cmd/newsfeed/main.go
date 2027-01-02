@@ -1,5 +1,5 @@
-// Command newsfeed polls news sources, stores their entries in SQLite and deletes old
-// ones.
+// Command newsfeed polls news sources, stores their entries in SQLite, alerts about the
+// critical ones on Telegram and deletes old ones.
 package main
 
 import (
@@ -13,10 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zerlok/newsfeed/internal/alerting"
 	"github.com/zerlok/newsfeed/internal/cleaning"
+	"github.com/zerlok/newsfeed/internal/domain"
 	"github.com/zerlok/newsfeed/internal/fetching"
 	"github.com/zerlok/newsfeed/internal/sources"
 	"github.com/zerlok/newsfeed/internal/storage"
+	"github.com/zerlok/newsfeed/internal/telegram"
 )
 
 const (
@@ -29,7 +32,7 @@ const (
 )
 
 func main() {
-	cfg, err := parseFlags(os.Args[1:], os.Stderr)
+	cfg, err := parseConfig(os.Args[1:], os.Getenv, os.Stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		return
@@ -60,11 +63,33 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
+	if err := checkRules(ctx, db); err != nil {
+		if ctx.Err() != nil && onlyCancelled(err) {
+			return nil
+		}
+		return err
+	}
+	bot, err := telegram.New(cfg.telegram, db, http.DefaultTransport, log, time.Now)
+	if err != nil {
+		return err
+	}
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
 
 	log.Info("newsfeed started", "db", cfg.dbPath, "cleanup", cfg.cleanup)
 	return runWorkers(ctx, shutdownLimit,
 		namedWorker{"fetcher", fetching.New(db, readers, log, time.Now)},
 		namedWorker{"clean-up", cleaning.New(db, cfg.cleanup, log, time.Now)},
+		namedWorker{"alerts", alerting.New(db, bot, log, time.Now)},
+		namedWorker{"telegram bot", bot},
 	)
+}
+
+// checkRules fails on an invalid rule: the service would go on without it.
+func checkRules(ctx context.Context, db *storage.DB) error {
+	rules, err := db.Rules(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = domain.NewRuleSet(rules)
+	return err
 }

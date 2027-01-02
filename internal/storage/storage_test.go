@@ -66,7 +66,7 @@ func TestOpenSetsUpTheFile(t *testing.T) {
 		"journal_mode": "wal",
 		"auto_vacuum":  "2", // INCREMENTAL
 		"foreign_keys": "1",
-		"user_version": "2",
+		"user_version": "3",
 	} {
 		var got string
 		if err := db.sql.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
@@ -89,8 +89,9 @@ func TestOpenSetsUpTheFile(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"article", "article_event_id", "article_url_norm", "event", "event_last_seen_at",
-		"post", "post_article_id", "post_source_id_guid", "setting", "site_block", "source",
+		"alert", "alert_event_id_sent_at", "alert_unsent", "article", "article_event_id", "article_url_norm",
+		"event", "event_last_seen_at", "mute", "mute_event_id", "possibly_critical",
+		"post", "post_article_id", "post_source_id_guid", "rule", "setting", "site_block", "source", "undated_entry",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("schema %v, want %v", got, want)

@@ -6,6 +6,7 @@ require (
 	github.com/PuerkitoBio/goquery v1.14.0
 	github.com/PuerkitoBio/purell v1.2.2
 	github.com/go-co-op/gocron/v2 v2.23.2
+	github.com/go-telegram/bot v1.33.0
 	github.com/mmcdole/gofeed v1.7.0
 	modernc.org/sqlite v1.64.0
 )

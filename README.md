@@ -1,8 +1,8 @@
 # newsfeed
 
 A personal news service for one reader. It polls news sources, stores each new entry once in a
-SQLite file, and groups the articles about the same news into one event. It only makes outgoing
-connections.
+SQLite file, groups the articles about the same news into one event, and alerts on Telegram about the
+critical ones. It only makes outgoing connections.
 
 ## Build and test
 
@@ -21,8 +21,18 @@ GitHub Actions runs vet, the tests and the linter on pull requests and on pushes
 ## Run
 
 ```sh
+export NEWSFEED_TELEGRAM_TOKEN=... NEWSFEED_TELEGRAM_CHAT_ID=...
 ./newsfeed -db newsfeed.db
 ```
+
+| Environment variable | Meaning |
+|---|---|
+| `NEWSFEED_TELEGRAM_TOKEN` | the bot's token from [@BotFather](https://t.me/BotFather) |
+| `NEWSFEED_TELEGRAM_CHAT_ID` | the id of your private chat with the bot, which is your own user id |
+
+Both are required, because without them every alert would be lost unnoticed. Keep them in a file that
+only the service can read, such as `/etc/newsfeed/env`. The service never logs them. Write to the bot
+once before the first start: a bot can't begin a chat.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -30,11 +40,11 @@ GitHub Actions runs vet, the tests and the linter on pull requests and on pushes
 | `-cleanup-at` | `04:00` | time of the daily clean-up, as 24-hour `HH:MM` |
 | `-cleanup-zone` | `Europe/Belgrade` | [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) of `-cleanup-at` |
 
-An invalid value stops the service at startup with exit code 2.
+A missing or invalid value stops the service at startup with exit code 2.
 
 SIGINT (Ctrl+C) or SIGTERM stops the service with exit code 0. It starts no new work, and a write in
-progress finishes or is rolled back. The fetcher and the clean-up are its workers: if one fails, the
-others are stopped the same way and the exit code is 1. A worker that is still running 5 seconds after
+progress finishes or is rolled back. The fetcher, the clean-up, the alerts and the Telegram bot are its
+workers: if one fails, the others are stopped the same way and the exit code is 1. A worker that is still running 5 seconds after
 the stop is abandoned, also with exit code 1. A second signal ends the service at once.
 
 The database is created on the first start and migrated on later ones. Sources are rows of the
@@ -92,19 +102,66 @@ A wrong merge is worse than a missed one, so both rules are strict:
 Reports of the same news in quite different words stay separate events.
 
 Once a day, at the time set by `-cleanup-at` and `-cleanup-zone`, the service deletes the events that
-got no new post for 30 days, with their articles and posts, and shrinks the file. A clean-up is
-skipped when the service isn't running at that time; the next one catches up.
+got no new post for 30 days, with their articles and posts, and shrinks the file. It also deletes the
+mutes that have ended. A clean-up is skipped when the service isn't running at that time; the next one
+catches up.
+
+Entries without a date, such as the links of a `page` source, are remembered for as long as the source
+lists them. So an old link isn't stored as news again after its event was deleted.
+
+## Alerts
+
+A post can alert when a rule applies to it. Rules are rows of the `rule` table, matched without regard
+to case, and a change applies from the next fetch:
+
+| Kind | Applies when |
+|---|---|
+| `title_prefix` | the title starts with the value |
+| `title_regex` | the value, a [Go regular expression](https://pkg.go.dev/regexp/syntax), matches in the title |
+| `tool` and `word` | a technology or topic you follow and a word that makes news about it critical are both there, as whole words |
+
+The database starts with the tool `ansible` and words such as `compromise`, `CVE` and `supply chain`.
+Only whole words match, so add other forms, such as `vulnerabilities`, as rules of their own.
+
+```sh
+sqlite3 newsfeed.db <<'SQL'
+INSERT INTO rule (kind, value) VALUES ('tool', 'postgresql'), ('word', 'vulnerabilities');
+INSERT INTO rule (kind, value, always_ask) VALUES ('title_prefix', 'Rumour:', 1);
+SQL
+```
+
+Run `PRAGMA foreign_keys = ON;` before deleting a rule, so that its mutes go with it. An invalid rule
+stops the service at startup with exit code 1; one added later is logged at each fetch and ignored.
+
+- A **strong** match is a title rule, or a tool and a word that are both in the title. It alerts at once.
+- A **borderline** match has the tool, the word or both only in the summary, or its rule has
+  `always_ask` set. It doesn't alert; its event goes to the `possibly_critical` table.
+
+An event alerts at most once in 24 hours. The first successful fetch of a source never alerts, because
+it brings old entries too; its strong matches go to `possibly_critical`.
+
+An alert is stored together with its post and sent by a worker of its own. If Telegram is unreachable or
+limits the rate, the alert is tried again until it is sent, at most 5 minutes apart. It can arrive twice
+if Telegram accepted it but the answer got lost, or if the service was killed in that moment.
+
+**Mute** below an alert offers what to mute (the event, the source, the article's site or the rule),
+where (alerts only, or alerts and digest) and for how long. Choosing how long completes it. The rule of
+a tool and a word is that pair: other words still alert about the tool. A new mute of the same thing
+replaces the earlier one. A month is 30 days.
 
 ## Layout
 
 | Package | Holds |
 |---|---|
 | `cmd/newsfeed` | flags, wiring, and running the workers; declares the `worker` interface they implement |
-| `internal/domain` | sources, entries, URL normalization, matching of articles to events; depends on no other package here |
+| `internal/domain` | sources, entries, URL normalization, matching of articles to events and of posts to rules; depends on no other package here |
 | `internal/fetching` | when to poll and what to keep; declares the `Reader` and `Store` it needs |
 | `internal/cleaning` | the daily clean-up; declares the `Store` it needs |
+| `internal/alerting` | sending the stored alerts, with retries; declares the `Store` and `Sender` it needs |
+| `internal/telegram` | the bot: the `Sender`, the buttons and the mute flow; declares the `Store` it needs |
+| `internal/telegram/telegramtest` | a fake Telegram for the tests |
 | `internal/sources` | a `Reader` for each source kind |
-| `internal/storage` | both `Store`s in SQLite, with the migrations |
+| `internal/storage` | all the `Store`s in SQLite, with the migrations |
 | `internal/storage/queries` | Go code that [sqlc](https://sqlc.dev) generates from `internal/storage/queries.sql`; not edited by hand |
 | `internal/integration` | tests of all of them together |
 

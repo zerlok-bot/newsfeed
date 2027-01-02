@@ -10,6 +10,34 @@ import (
 	"database/sql"
 )
 
+const addAlert = `-- name: AddAlert :exec
+INSERT INTO alert (event_id, article_id, source_id, rule_id, word_id, title, retry_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`
+
+type AddAlertParams struct {
+	EventID   int64
+	ArticleID int64
+	SourceID  int64
+	RuleID    int64
+	WordID    sql.NullInt64
+	Title     string
+	RetryAt   int64
+}
+
+func (q *Queries) AddAlert(ctx context.Context, arg AddAlertParams) error {
+	_, err := q.db.ExecContext(ctx, addAlert,
+		arg.EventID,
+		arg.ArticleID,
+		arg.SourceID,
+		arg.RuleID,
+		arg.WordID,
+		arg.Title,
+		arg.RetryAt,
+	)
+	return err
+}
+
 const addArticle = `-- name: AddArticle :exec
 INSERT INTO article (url_norm, url, site, title, summary, first_seen_at)
 VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (url_norm) DO NOTHING
@@ -58,6 +86,58 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) (int64, erro
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+const addMute = `-- name: AddMute :exec
+INSERT INTO mute (event_id, source_id, site, rule_id, word_id, scope, ends_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type AddMuteParams struct {
+	EventID   sql.NullInt64
+	SourceID  sql.NullInt64
+	Site      sql.NullString
+	RuleID    sql.NullInt64
+	WordID    sql.NullInt64
+	Scope     string
+	EndsAt    sql.NullInt64
+	CreatedAt int64
+}
+
+func (q *Queries) AddMute(ctx context.Context, arg AddMuteParams) error {
+	_, err := q.db.ExecContext(ctx, addMute,
+		arg.EventID,
+		arg.SourceID,
+		arg.Site,
+		arg.RuleID,
+		arg.WordID,
+		arg.Scope,
+		arg.EndsAt,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const addPossiblyCritical = `-- name: AddPossiblyCritical :exec
+INSERT INTO possibly_critical (event_id, rule_id, word_id, matched_at) VALUES (?, ?, ?, ?)
+ON CONFLICT DO NOTHING
+`
+
+type AddPossiblyCriticalParams struct {
+	EventID   int64
+	RuleID    int64
+	WordID    sql.NullInt64
+	MatchedAt int64
+}
+
+func (q *Queries) AddPossiblyCritical(ctx context.Context, arg AddPossiblyCriticalParams) error {
+	_, err := q.db.ExecContext(ctx, addPossiblyCritical,
+		arg.EventID,
+		arg.RuleID,
+		arg.WordID,
+		arg.MatchedAt,
+	)
+	return err
 }
 
 const addPost = `-- name: AddPost :exec
@@ -111,6 +191,52 @@ func (q *Queries) AddSource(ctx context.Context, arg AddSourceParams) (int64, er
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+const alert = `-- name: Alert :one
+SELECT alert.id, alert.event_id, alert.article_id, alert.source_id, alert.rule_id, alert.word_id, alert.title, alert.attempts, alert.retry_at, alert.sent_at, alert.message_id, article.url, article.site, source.url AS source_url,
+    rule.kind AS rule_kind, rule.value AS rule_value, coalesce(word.value, '') AS word_value
+FROM alert
+JOIN article ON article.id = alert.article_id
+JOIN source ON source.id = alert.source_id
+JOIN rule ON rule.id = alert.rule_id
+LEFT JOIN rule AS word ON word.id = alert.word_id
+WHERE alert.id = ?
+`
+
+type AlertRow struct {
+	Alert     Alert
+	URL       string
+	Site      string
+	SourceURL string
+	RuleKind  string
+	RuleValue string
+	WordValue string
+}
+
+func (q *Queries) Alert(ctx context.Context, id int64) (AlertRow, error) {
+	row := q.db.QueryRowContext(ctx, alert, id)
+	var i AlertRow
+	err := row.Scan(
+		&i.Alert.ID,
+		&i.Alert.EventID,
+		&i.Alert.ArticleID,
+		&i.Alert.SourceID,
+		&i.Alert.RuleID,
+		&i.Alert.WordID,
+		&i.Alert.Title,
+		&i.Alert.Attempts,
+		&i.Alert.RetryAt,
+		&i.Alert.SentAt,
+		&i.Alert.MessageID,
+		&i.URL,
+		&i.Site,
+		&i.SourceURL,
+		&i.RuleKind,
+		&i.RuleValue,
+		&i.WordValue,
+	)
+	return i, err
 }
 
 const articleByURL = `-- name: ArticleByURL :one
@@ -211,6 +337,15 @@ func (q *Queries) BlockedSites(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const deleteAlert = `-- name: DeleteAlert :exec
+DELETE FROM alert WHERE id = ?
+`
+
+func (q *Queries) DeleteAlert(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, deleteAlert, id)
+	return err
+}
+
 const deleteArticlesWithoutEvent = `-- name: DeleteArticlesWithoutEvent :exec
 DELETE FROM article
 WHERE event_id IS NULL AND first_seen_at < ?1 AND NOT EXISTS (
@@ -233,6 +368,102 @@ func (q *Queries) DeleteEvents(ctx context.Context, before int64) (int64, error)
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteExpiredMutes = `-- name: DeleteExpiredMutes :execrows
+DELETE FROM mute WHERE ends_at <= ?1
+`
+
+func (q *Queries) DeleteExpiredMutes(ctx context.Context, at sql.NullInt64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredMutes, at)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteMute = `-- name: DeleteMute :exec
+DELETE FROM mute
+WHERE event_id IS ?1 AND source_id IS ?2
+    AND site IS ?3 AND rule_id IS ?4 AND word_id IS ?5
+`
+
+type DeleteMuteParams struct {
+	EventID  sql.NullInt64
+	SourceID sql.NullInt64
+	Site     sql.NullString
+	RuleID   sql.NullInt64
+	WordID   sql.NullInt64
+}
+
+func (q *Queries) DeleteMute(ctx context.Context, arg DeleteMuteParams) error {
+	_, err := q.db.ExecContext(ctx, deleteMute,
+		arg.EventID,
+		arg.SourceID,
+		arg.Site,
+		arg.RuleID,
+		arg.WordID,
+	)
+	return err
+}
+
+const deleteUndatedEntries = `-- name: DeleteUndatedEntries :exec
+DELETE FROM undated_entry WHERE source_id = ? AND last_listed_at < ?
+`
+
+type DeleteUndatedEntriesParams struct {
+	SourceID int64
+	Before   int64
+}
+
+func (q *Queries) DeleteUndatedEntries(ctx context.Context, arg DeleteUndatedEntriesParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUndatedEntries, arg.SourceID, arg.Before)
+	return err
+}
+
+const dueAlert = `-- name: DueAlert :one
+SELECT id FROM alert WHERE sent_at IS NULL AND retry_at <= ?1
+ORDER BY retry_at, id LIMIT 1
+`
+
+func (q *Queries) DueAlert(ctx context.Context, at int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, dueAlert, at)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const eventAlerted = `-- name: EventAlerted :one
+SELECT EXISTS (
+    SELECT 1 FROM alert WHERE event_id = ? AND (sent_at IS NULL OR sent_at > ?)
+)
+`
+
+type EventAlertedParams struct {
+	EventID int64
+	Since   sql.NullInt64
+}
+
+func (q *Queries) EventAlerted(ctx context.Context, arg EventAlertedParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, eventAlerted, arg.EventID, arg.Since)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const markAlertSent = `-- name: MarkAlertSent :exec
+UPDATE alert SET sent_at = ?, message_id = ? WHERE id = ?
+`
+
+type MarkAlertSentParams struct {
+	SentAt    sql.NullInt64
+	MessageID sql.NullInt64
+	ID        int64
+}
+
+func (q *Queries) MarkAlertSent(ctx context.Context, arg MarkAlertSentParams) error {
+	_, err := q.db.ExecContext(ctx, markAlertSent, arg.SentAt, arg.MessageID, arg.ID)
+	return err
 }
 
 const markEventSeen = `-- name: MarkEventSeen :exec
@@ -277,6 +508,55 @@ func (q *Queries) MarkUnchanged(ctx context.Context, arg MarkUnchangedParams) er
 	return err
 }
 
+const markUndatedEntryListed = `-- name: MarkUndatedEntryListed :exec
+INSERT INTO undated_entry (source_id, guid, last_listed_at) VALUES (?, ?, ?)
+ON CONFLICT (source_id, guid) DO UPDATE SET last_listed_at = excluded.last_listed_at
+`
+
+type MarkUndatedEntryListedParams struct {
+	SourceID     int64
+	Guid         string
+	LastListedAt int64
+}
+
+func (q *Queries) MarkUndatedEntryListed(ctx context.Context, arg MarkUndatedEntryListedParams) error {
+	_, err := q.db.ExecContext(ctx, markUndatedEntryListed, arg.SourceID, arg.Guid, arg.LastListedAt)
+	return err
+}
+
+const muted = `-- name: Muted :one
+SELECT EXISTS (
+    SELECT 1 FROM mute
+    WHERE (ends_at IS NULL OR ends_at > ?1) AND (
+        event_id = ?2 OR source_id = ?3 OR site = ?4
+        OR (rule_id = ?5 AND word_id IS ?6)
+    )
+)
+`
+
+type MutedParams struct {
+	At       sql.NullInt64
+	EventID  sql.NullInt64
+	SourceID sql.NullInt64
+	Site     sql.NullString
+	RuleID   sql.NullInt64
+	WordID   sql.NullInt64
+}
+
+func (q *Queries) Muted(ctx context.Context, arg MutedParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, muted,
+		arg.At,
+		arg.EventID,
+		arg.SourceID,
+		arg.Site,
+		arg.RuleID,
+		arg.WordID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const postExists = `-- name: PostExists :one
 SELECT EXISTS (SELECT 1 FROM post WHERE source_id = ? AND guid = ?)
 `
@@ -293,23 +573,70 @@ func (q *Queries) PostExists(ctx context.Context, arg PostExistsParams) (bool, e
 	return exists, err
 }
 
+const postponeAlert = `-- name: PostponeAlert :exec
+UPDATE alert SET attempts = attempts + 1, retry_at = ? WHERE id = ?
+`
+
+type PostponeAlertParams struct {
+	RetryAt int64
+	ID      int64
+}
+
+func (q *Queries) PostponeAlert(ctx context.Context, arg PostponeAlertParams) error {
+	_, err := q.db.ExecContext(ctx, postponeAlert, arg.RetryAt, arg.ID)
+	return err
+}
+
+const rules = `-- name: Rules :many
+SELECT id, kind, value, always_ask FROM rule ORDER BY id
+`
+
+func (q *Queries) Rules(ctx context.Context) ([]Rule, error) {
+	rows, err := q.db.QueryContext(ctx, rules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Rule
+	for rows.Next() {
+		var i Rule
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Value,
+			&i.AlwaysAsk,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveFetch = `-- name: SaveFetch :exec
-UPDATE source SET etag = ?, last_modified = ?, last_fetched_at = ?, error_count = 0
-WHERE id = ?
+UPDATE source SET etag = ?1, last_modified = ?2,
+    last_fetched_at = ?3, first_read_at = coalesce(first_read_at, ?3), error_count = 0
+WHERE id = ?4
 `
 
 type SaveFetchParams struct {
-	Etag          string
-	LastModified  string
-	LastFetchedAt sql.NullInt64
-	ID            int64
+	Etag         string
+	LastModified string
+	At           sql.NullInt64
+	ID           int64
 }
 
 func (q *Queries) SaveFetch(ctx context.Context, arg SaveFetchParams) error {
 	_, err := q.db.ExecContext(ctx, saveFetch,
 		arg.Etag,
 		arg.LastModified,
-		arg.LastFetchedAt,
+		arg.At,
 		arg.ID,
 	)
 	return err
@@ -329,8 +656,19 @@ func (q *Queries) SetArticleEvent(ctx context.Context, arg SetArticleEventParams
 	return err
 }
 
+const sourceWasRead = `-- name: SourceWasRead :one
+SELECT EXISTS (SELECT 1 FROM source WHERE id = ? AND first_read_at IS NOT NULL)
+`
+
+func (q *Queries) SourceWasRead(ctx context.Context, id int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, sourceWasRead, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const sources = `-- name: Sources :many
-SELECT id, kind, url, title_selector, link_selector, interval_sec, etag, last_modified, last_fetched_at, error_count FROM source ORDER BY id
+SELECT id, kind, url, title_selector, link_selector, interval_sec, etag, last_modified, last_fetched_at, error_count, first_read_at FROM source ORDER BY id
 `
 
 func (q *Queries) Sources(ctx context.Context) ([]Source, error) {
@@ -353,6 +691,7 @@ func (q *Queries) Sources(ctx context.Context) ([]Source, error) {
 			&i.LastModified,
 			&i.LastFetchedAt,
 			&i.ErrorCount,
+			&i.FirstReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -365,4 +704,20 @@ func (q *Queries) Sources(ctx context.Context) ([]Source, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const undatedEntryExists = `-- name: UndatedEntryExists :one
+SELECT EXISTS (SELECT 1 FROM undated_entry WHERE source_id = ? AND guid = ?)
+`
+
+type UndatedEntryExistsParams struct {
+	SourceID int64
+	Guid     string
+}
+
+func (q *Queries) UndatedEntryExists(ctx context.Context, arg UndatedEntryExistsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, undatedEntryExists, arg.SourceID, arg.Guid)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

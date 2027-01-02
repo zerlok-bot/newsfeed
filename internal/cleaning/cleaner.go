@@ -1,8 +1,10 @@
-// Package cleaning deletes the news that has gone quiet, once a day.
+// Package cleaning deletes the news that has gone quiet and the mutes that have ended,
+// once a day.
 package cleaning
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -22,14 +24,17 @@ func (s Schedule) String() string {
 	return fmt.Sprintf("%02d:%02d %s", s.Hour, s.Minute, s.Zone)
 }
 
-// Store keeps the events.
+// Store keeps the events and mutes.
 type Store interface {
 	// DeleteEvents deletes the events last seen before the given time with all
 	// that belongs to them, and returns how many there were.
 	DeleteEvents(ctx context.Context, before time.Time) (int, error)
+	// DeleteExpiredMutes deletes the mutes that have ended, and returns how many there
+	// were.
+	DeleteExpiredMutes(ctx context.Context, at time.Time) (int, error)
 }
 
-// Cleaner deletes the events past their retention.
+// Cleaner deletes the events past their retention and the ended mutes.
 type Cleaner struct {
 	store    Store
 	schedule Schedule
@@ -75,17 +80,21 @@ func (c *Cleaner) Close(ctx context.Context) error {
 }
 
 func (c *Cleaner) cleanAndLog(ctx context.Context) {
-	deleted, err := c.Clean(ctx)
+	events, mutes, err := c.Clean(ctx)
 	switch {
 	case ctx.Err() != nil: // the service is stopping; the next day catches up
 	case err != nil:
-		c.log.ErrorContext(ctx, "clean-up failed", "deleted_events", deleted, "error", err)
+		c.log.ErrorContext(ctx, "clean-up failed", "deleted_events", events, "deleted_mutes", mutes, "error", err)
 	default:
-		c.log.InfoContext(ctx, "cleaned up", "deleted_events", deleted)
+		c.log.InfoContext(ctx, "cleaned up", "deleted_events", events, "deleted_mutes", mutes)
 	}
 }
 
-// Clean deletes the old events now and returns how many there were.
-func (c *Cleaner) Clean(ctx context.Context) (int, error) {
-	return c.store.DeleteEvents(ctx, c.now().Add(-domain.EventRetention))
+// Clean deletes the old events and ended mutes now and returns how many there were. A
+// failure of one doesn't keep the other.
+func (c *Cleaner) Clean(ctx context.Context) (events, mutes int, err error) {
+	now := c.now()
+	mutes, mutesErr := c.store.DeleteExpiredMutes(ctx, now)
+	events, eventsErr := c.store.DeleteEvents(ctx, now.Add(-domain.EventRetention))
+	return events, mutes, errors.Join(mutesErr, eventsErr)
 }

@@ -36,8 +36,9 @@ type Reader interface {
 type Store interface {
 	Sources(ctx context.Context) ([]domain.Source, error)
 	BlockedSites(ctx context.Context) (map[domain.Site]struct{}, error)
+	Rules(ctx context.Context) ([]domain.Rule, error)
 	// SavePosts skips the posts the source already has and returns how many it
-	// added.
+	// added. It also decides which of them alert.
 	SavePosts(ctx context.Context, id domain.SourceID, posts []domain.Post, validators domain.Validators, at time.Time) (int, error)
 	MarkUnchanged(ctx context.Context, id domain.SourceID, at time.Time) error
 	MarkFailed(ctx context.Context, id domain.SourceID, at time.Time) error
@@ -150,8 +151,29 @@ func (f *Fetcher) Poll(ctx context.Context, src domain.Source) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	rules, err := f.rules(ctx)
+	if err != nil {
+		return 0, err
+	}
 	posts := f.accept(ctx, src, reading.Entries, blocked, at)
+	for i, post := range posts {
+		posts[i].Critical = rules.Match(post.Entry.Title, post.Entry.Summary)
+	}
 	return f.store.SavePosts(ctx, src.ID, posts, reading.Validators, at)
+}
+
+// rules reads the rules anew for each fetch, so a changed one applies at once. An
+// invalid rule must not stop the news, so it is only logged.
+func (f *Fetcher) rules(ctx context.Context) (domain.RuleSet, error) {
+	stored, err := f.store.Rules(ctx)
+	if err != nil {
+		return domain.RuleSet{}, err
+	}
+	rules, err := domain.NewRuleSet(stored)
+	if err != nil {
+		f.log.WarnContext(ctx, "invalid rules ignored", "error", err)
+	}
+	return rules, nil
 }
 
 func (f *Fetcher) read(ctx context.Context, src domain.Source) (Reading, error) {

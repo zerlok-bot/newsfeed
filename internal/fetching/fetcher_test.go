@@ -17,6 +17,7 @@ type fakeStore struct {
 	sources []domain.Source
 	blocked map[domain.Site]struct{}
 	saved   []domain.Post
+	rules   []domain.Rule
 	// markErr makes every write fail.
 	markErr error
 }
@@ -28,6 +29,8 @@ func (s *fakeStore) Sources(context.Context) ([]domain.Source, error) {
 func (s *fakeStore) BlockedSites(context.Context) (map[domain.Site]struct{}, error) {
 	return s.blocked, nil
 }
+
+func (s *fakeStore) Rules(context.Context) ([]domain.Rule, error) { return s.rules, nil }
 
 func (s *fakeStore) SavePosts(_ context.Context, id domain.SourceID, posts []domain.Post, validators domain.Validators, at time.Time) (int, error) {
 	s.saved = append(s.saved, posts...)
@@ -207,5 +210,29 @@ func TestRunSchedule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPollMatchesRules(t *testing.T) {
+	store := &fakeStore{rules: []domain.Rule{
+		{ID: 1, Kind: domain.RuleTitleRegex, Value: "("}, // must not stop the others
+		{ID: 2, Kind: domain.RuleTool, Value: "ansible"},
+		{ID: 3, Kind: domain.RuleWord, Value: "compromise"},
+	}}
+	read := func(domain.Source) (Reading, error) {
+		return Reading{Entries: []domain.Entry{
+			{GUID: "1", Title: "Ansible compromise", URL: "https://example.com/1"},
+			{GUID: "2", Title: "Ansible", Summary: "No compromise", URL: "https://example.com/2"},
+			{GUID: "3", Title: "Weather", URL: "https://example.com/3"},
+		}}, nil
+	}
+	if added, err := newFetcher(store, read, func() time.Time { return noon }).Poll(t.Context(), domain.Source{ID: 1, Kind: domain.KindFeed}); err != nil || added != 3 {
+		t.Fatalf("added %d, %v", added, err)
+	}
+	ref := domain.RuleRef{Rule: 2, Word: 3}
+	for i, want := range [][]domain.RuleMatch{{{Ref: ref, Grade: domain.Strong}}, {{Ref: ref, Grade: domain.Borderline}}, nil} {
+		if got := store.saved[i].Critical; !slices.Equal(got, want) {
+			t.Errorf("post %d matches %v, want %v", i+1, got, want)
+		}
 	}
 }
