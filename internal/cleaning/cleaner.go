@@ -1,4 +1,4 @@
-// Package cleaning deletes the news that has gone quiet, once a night.
+// Package cleaning deletes the news that has gone quiet, once a day.
 package cleaning
 
 import (
@@ -6,17 +6,21 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-	_ "time/tzdata" // the host may have no time zone database
 
 	"github.com/go-co-op/gocron/v2"
 
 	"github.com/zerlok/newsfeed/internal/domain"
 )
 
-const (
-	timeZone  = "Europe/Belgrade"
-	nightHour = 4
-)
+// Schedule is the time of day of the clean-up.
+type Schedule struct {
+	Hour, Minute uint
+	Zone         *time.Location
+}
+
+func (s Schedule) String() string {
+	return fmt.Sprintf("%02d:%02d %s", s.Hour, s.Minute, s.Zone)
+}
 
 // Store keeps the events.
 type Store interface {
@@ -27,29 +31,26 @@ type Store interface {
 
 // Cleaner deletes the events past their retention.
 type Cleaner struct {
-	store Store
-	log   *slog.Logger
-	now   func() time.Time
+	store    Store
+	schedule Schedule
+	log      *slog.Logger
+	now      func() time.Time
 }
 
 // New builds a cleaner. now is the clock, normally time.Now.
-func New(store Store, log *slog.Logger, now func() time.Time) *Cleaner {
-	return &Cleaner{store: store, log: log, now: now}
+func New(store Store, schedule Schedule, log *slog.Logger, now func() time.Time) *Cleaner {
+	return &Cleaner{store: store, schedule: schedule, log: log, now: now}
 }
 
-// Run cleans up every night at 04:00 Belgrade time until ctx is cancelled. It
-// fails only if the schedule can't be set up.
+// Run cleans up every day on schedule until ctx is cancelled. It fails only if the
+// schedule can't be set up.
 func (c *Cleaner) Run(ctx context.Context) error {
-	zone, err := time.LoadLocation(timeZone)
-	if err != nil {
-		return fmt.Errorf("schedule clean-up: %w", err)
-	}
-	scheduler, err := gocron.NewScheduler(gocron.WithLocation(zone))
+	scheduler, err := gocron.NewScheduler(gocron.WithLocation(c.schedule.Zone))
 	if err != nil {
 		return fmt.Errorf("schedule clean-up: %w", err)
 	}
 	_, err = scheduler.NewJob(
-		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(nightHour, 0, 0))),
+		gocron.DailyJob(1, gocron.NewAtTimes(gocron.NewAtTime(c.schedule.Hour, c.schedule.Minute, 0))),
 		gocron.NewTask(func() { c.cleanAndLog(ctx) }),
 	)
 	if err == nil {
@@ -68,7 +69,7 @@ func (c *Cleaner) Run(ctx context.Context) error {
 func (c *Cleaner) cleanAndLog(ctx context.Context) {
 	deleted, err := c.Clean(ctx)
 	switch {
-	case ctx.Err() != nil: // the service is stopping; the next night catches up
+	case ctx.Err() != nil: // the service is stopping; the next day catches up
 	case err != nil:
 		c.log.ErrorContext(ctx, "clean-up failed", "deleted_events", deleted, "error", err)
 	default:

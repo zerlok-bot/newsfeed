@@ -24,6 +24,14 @@ GitHub Actions runs vet, the tests and the linter on pull requests and on pushes
 ./newsfeed -db newsfeed.db
 ```
 
+| Flag | Default | Meaning |
+|---|---|---|
+| `-db` | `newsfeed.db` | path to the database |
+| `-cleanup-at` | `04:00` | time of the daily clean-up, as 24-hour `HH:MM` |
+| `-cleanup-zone` | `Europe/Belgrade` | [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) of `-cleanup-at` |
+
+An invalid value stops the service at startup with exit code 2.
+
 The database is created on the first start and migrated on later ones. Sources are rows of the
 `source` table, and the running service picks up a new one within a minute:
 
@@ -78,9 +86,9 @@ A wrong merge is worse than a missed one, so both rules are strict:
 
 Reports of the same news in quite different words stay separate events.
 
-Every night at 04:00 Belgrade time the service deletes the events that got no new post for 30 days,
-with their articles and posts, and shrinks the file. A night when it isn't running is skipped; the
-next clean-up catches up.
+Once a day, at the time set by `-cleanup-at` and `-cleanup-zone`, the service deletes the events that
+got no new post for 30 days, with their articles and posts, and shrinks the file. A clean-up is
+skipped when the service isn't running at that time; the next one catches up.
 
 ## Layout
 
@@ -89,7 +97,7 @@ next clean-up catches up.
 | `cmd/newsfeed` | flags and wiring |
 | `internal/domain` | sources, entries, URL normalization, matching of articles to events; depends on no other package here |
 | `internal/fetching` | when to poll and what to keep; declares the `Reader` and `Store` it needs |
-| `internal/cleaning` | the nightly clean-up; declares the `Store` it needs |
+| `internal/cleaning` | the daily clean-up; declares the `Store` it needs |
 | `internal/sources` | a `Reader` for each source kind |
 | `internal/storage` | both `Store`s in SQLite, with the migrations |
 | `internal/storage/queries` | Go code that [sqlc](https://sqlc.dev) generates from `internal/storage/queries.sql`; not edited by hand |

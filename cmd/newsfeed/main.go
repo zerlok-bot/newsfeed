@@ -23,21 +23,26 @@ import (
 const requestTimeout = 30 * time.Second
 
 func main() {
-	dbPath := flag.String("db", "newsfeed.db", "path to the SQLite database, created if missing")
-	flag.Parse()
+	cfg, err := parseFlags(os.Args[1:], os.Stderr)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return
+	case err != nil:
+		os.Exit(2)
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, *dbPath, log); err != nil {
+	if err := run(ctx, cfg, log); err != nil {
 		log.Error("newsfeed stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, dbPath string, log *slog.Logger) (err error) {
-	db, err := storage.Open(ctx, dbPath)
+func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
+	db, err := storage.Open(ctx, cfg.dbPath)
 	if err != nil {
 		return err
 	}
@@ -46,9 +51,9 @@ func run(ctx context.Context, dbPath string, log *slog.Logger) (err error) {
 	readers := sources.Readers(&http.Client{Timeout: requestTimeout})
 	fetcher := fetching.New(db, readers, log, time.Now)
 
-	cleaner := cleaning.New(db, log, time.Now)
+	cleaner := cleaning.New(db, cfg.cleanup, log, time.Now)
 
-	log.Info("newsfeed started", "db", dbPath)
+	log.Info("newsfeed started", "db", cfg.dbPath, "cleanup", cfg.cleanup)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var (
